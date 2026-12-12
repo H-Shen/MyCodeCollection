@@ -6,7 +6,7 @@
  */
 
 // Performance depends on the input source and workload.
-// See FastIOTest.cpp and FastIOTest.sh for benchmarks.
+// See FastIOTest.sh for benchmarks.
 
 //Notice: getchar_unlocked()/putchar_unlocked() is compiler and OS specific and
 // Windows user can replace them with _getchar_nolock()/_putchar_nolock()
