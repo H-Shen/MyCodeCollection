@@ -1,240 +1,668 @@
-// Single-threaded decimal integer I/O for programming contests (C++17+).
-// Input must contain whitespace-separated, representable decimal integers.
-// Select FastIO (buffered fread) or FasterIO (mmap with buffered fallback).
-// Call init() before any input if using freopen; never mix input backends.
-// Call flush() after output. No external dependencies.
+/**
+ * An implementation of optimization on reading an integer
+ * from stdin and writing an integer to stdout.
+ * It has been tested in Linux csx.cs.ucalgary.ca (g++ -std=c++17 -Wall -O2).
+ * Make sure to run the test before using it.
+ */
+
+// Performance depends on the input source and workload.
+// See FastIOTest.cpp and FastIOTest.sh for benchmarks.
+
+//Notice: getchar_unlocked()/putchar_unlocked() is compiler and OS specific and
+// Windows user can replace them with _getchar_nolock()/_putchar_nolock()
+// These two pairs of macros are not thread-safe.
+
+/**
+ * All the code about reading and writing have been packed separately in
+ * namespaces(IO/FastIO/FasterIO/FastestIO), independently usable.
+ * Temp is a locked stdio benchmark baseline. Input integers must be in range.
+ */
+
+#include <bits/extc++.h>
 #include <charconv>
-#include <cstdio>
-#include <cstdlib>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <type_traits>
-#if defined(__unix__) || defined(__APPLE__)
+#include <cerrno>
+
+// For FasterIO, Linux/Unix specific
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
 
-namespace fast_io_detail {
-inline constexpr std::size_t buffer_size = 1u << 20;
-inline bool digit(int c) { return static_cast<unsigned>(c - '0') <= 9u; }
-inline bool space(int c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
-
-template<class T, class Next>
-inline bool read_integer(T& out, Next next) {
-    static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>);
-    using U = std::make_unsigned_t<T>;
-    int c = next();
-    while (space(c)) c = next();
-    const bool negative = c == '-';
-    if (negative || c == '+') c = next();
-    if (!digit(c)) return false;
-    // The input is trusted to be in range. Unsigned accumulation handles MIN.
-    U value = 0;
-    do {
-        value = static_cast<U>(value * U{10} + static_cast<U>(c - '0'));
-        c = next();
-    } while (digit(c));
-    if (c != EOF && !space(c)) return false;
-    if (negative) {
+namespace IO {
+      // Read and return false if EOF is encountered, otherwise return true
+    template<typename T>
+    inline
+    bool can_read(T &t) {
+        int n = 0;
+        int c = getchar_unlocked();
+        while (!isdigit(c)) {
+            if (c == EOF) return false;
+            n |= c == '-';
+            c = getchar_unlocked();
+        }
+        using U = std::make_unsigned_t<T>;
+        U value = 0;
+        while (isdigit(c)) {
+            value = static_cast<U>(value * 10 + c - '0');
+            c = getchar_unlocked();
+        }
         if constexpr (std::is_signed_v<T>) {
-            constexpr U min_magnitude = static_cast<U>(std::numeric_limits<T>::max()) + U{1};
-            if (value > min_magnitude) return false;
-            out = value == min_magnitude ? std::numeric_limits<T>::min()
-                                          : static_cast<T>(-static_cast<T>(value));
-        } else return false;
-    } else {
-        if constexpr (std::is_signed_v<T>)
-            if (value > static_cast<U>(std::numeric_limits<T>::max())) return false;
-        out = static_cast<T>(value);
+            if (n && value == static_cast<U>(std::numeric_limits<T>::max()) + U{1})
+                t = std::numeric_limits<T>::min();
+            else
+                t = n ? -static_cast<T>(value) : static_cast<T>(value);
+        } else {
+            t = n ? static_cast<T>(U{0} - value) : static_cast<T>(value);
+        }
+        return true;
     }
-    return true;
-}
-
-class Input {
-    char buffer_[buffer_size];
-    const char* pos_ = buffer_;
-    const char* end_ = buffer_;
-    const bool prefer_mmap_;
-    bool initialized_ = false;
-    const char* mapping_ = nullptr;
-    std::size_t mapping_size_ = 0;
-
-    void release() {
-#if defined(__unix__) || defined(__APPLE__)
-        if (mapping_) ::munmap(const_cast<char*>(mapping_), mapping_size_);
-#endif
-        mapping_ = nullptr;
-        mapping_size_ = 0;
-        pos_ = end_ = buffer_;
+    template<typename T, typename... Args>
+    inline
+    bool can_read(T& t, Args&... args) {
+        return can_read(t) && can_read(args...);
     }
-public:
-    explicit Input(bool prefer_mmap) : prefer_mmap_(prefer_mmap) {}
-    Input(const Input&) = delete;
-    Input& operator=(const Input&) = delete;
-    ~Input() { release(); }
 
-    void init() {
-        release();
-        initialized_ = true;
-#if defined(__unix__) || defined(__APPLE__)
-        if (prefer_mmap_) {
-            const int fd = ::fileno(stdin);
-            struct stat st {};
-            if (fd >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
-                st.st_size > 0 && static_cast<std::uintmax_t>(st.st_size) <=
-                    static_cast<std::uintmax_t>(std::numeric_limits<std::ptrdiff_t>::max()) &&
-                ::lseek(fd, 0, SEEK_CUR) == 0) {
-                const auto size = static_cast<std::size_t>(st.st_size);
-                void* p = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-                if (p != MAP_FAILED) {
-                    mapping_ = static_cast<const char*>(p);
-                    mapping_size_ = size;
-                    pos_ = mapping_;
-                    end_ = mapping_ + size;
-                }
+    template<typename T>
+    inline
+    void read(T &t) {
+        if (!can_read(t)) std::abort();
+    }
+
+    template<typename T, typename... Args>
+    inline
+    void read(T &t, Args &... args) {
+        read(t);
+        read(args...);
+    }
+
+    template<typename T>
+    inline void write(T x) {
+        using U = std::make_unsigned_t<T>;
+        U value = static_cast<U>(x);
+        if constexpr (std::is_signed_v<T>) {
+            if (x < 0) {
+                value = static_cast<U>(U{0} - value);
+                putchar_unlocked('-');
             }
         }
-#endif
+        if (value > 9) write(value / 10);
+        putchar_unlocked(value % 10 + '0');
     }
-    bool mapped() const { return mapping_ != nullptr; }
-    inline int get_buffered() {
-        if (pos_ == end_) {
-            const auto n = std::fread(buffer_, 1, buffer_size, stdin);
-            pos_ = buffer_;
-            end_ = buffer_ + n;
-            if (n == 0) return EOF;
-        }
-        return static_cast<unsigned char>(*pos_++);
-    }
-    inline int get() {
-        if (!initialized_) init();
-        if (mapping_) return pos_ == end_ ? EOF : static_cast<unsigned char>(*pos_++);
-        return get_buffered();
-    }
-    template<class T> inline bool read(T& t) {
-        if (!initialized_) init();
-        if (mapping_) {
-            const char* pos = pos_;
-            const char* const end = end_;
-            const bool ok = read_integer(t, [&] {
-                return pos == end ? EOF : static_cast<unsigned char>(*pos++);
-            });
-            pos_ = pos;
-            return ok;
-        }
-        return read_integer(t, [this] { return get_buffered(); });
-    }
-};
 
-class Output {
-    char buffer_[buffer_size];
-    char* pos_ = buffer_;
-    const bool unlocked_;
-    void drain() {
-        const auto n = static_cast<std::size_t>(pos_ - buffer_);
-        if (n == 0) return;
-#if defined(__linux__)
-        const auto written = unlocked_ ? ::fwrite_unlocked(buffer_, 1, n, stdout)
-                                       : std::fwrite(buffer_, 1, n, stdout);
-#else
-        const auto written = std::fwrite(buffer_, 1, n, stdout);
-#endif
-        if (written != n) std::abort();
-        pos_ = buffer_;
+    template<typename T>
+    inline void writeln(T x) {
+        write(x);
+        putchar_unlocked('\n');
     }
-public:
-    explicit Output(bool unlocked) : unlocked_(unlocked) {}
-    inline void put(char c) {
-        if (pos_ == buffer_ + buffer_size) drain();
-        *pos_++ = c;
+    template<typename T, typename... Args>
+    inline void writeln(T t, Args... args) {
+        writeln(t); writeln(args...);
     }
-    template<class T> inline void write(T x) {
-        static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool>);
-        constexpr auto need = std::numeric_limits<T>::digits10 + 3;
-        if (buffer_ + buffer_size - pos_ < need) drain();
-        const auto result = std::to_chars(pos_, buffer_ + buffer_size, x);
-        if (result.ec != std::errc{}) std::abort();
-        pos_ = result.ptr;
-    }
-    void flush() {
-        drain();
-        if (std::fflush(stdout) != 0) std::abort();
-    }
-};
-} // namespace fast_io_detail
+}
 
-// Original getchar_unlocked / putchar_unlocked backend.
-namespace IO {
-inline int getchar() {
-#if defined(__linux__) || defined(__APPLE__)
-    return ::getchar_unlocked();
-#else
-    return std::getchar();
-#endif
+// Use getchar()/putchar() instead
+// For test only
+namespace Temp {
+    template<typename T>
+    inline
+    bool can_read(T &t) {
+        int n = 0;
+        int c = getchar();
+        while (!isdigit(c)) {
+            if (c == EOF) return false;
+            n |= c == '-';
+            c = getchar();
+        }
+        using U = std::make_unsigned_t<T>;
+        U value = 0;
+        while (isdigit(c)) {
+            value = static_cast<U>(value * 10 + c - '0');
+            c = getchar();
+        }
+        if constexpr (std::is_signed_v<T>) {
+            if (n && value == static_cast<U>(std::numeric_limits<T>::max()) + U{1})
+                t = std::numeric_limits<T>::min();
+            else
+                t = n ? -static_cast<T>(value) : static_cast<T>(value);
+        } else {
+            t = n ? static_cast<T>(U{0} - value) : static_cast<T>(value);
+        }
+        return true;
+    }
+
+    template<typename T, typename... Args>
+    inline
+    bool can_read(T &t, Args &... args) {
+        return can_read(t) && can_read(args...);
+    }
+
+    template<typename T>
+    inline
+    void read(T &t) {
+        if (!can_read(t)) std::abort();
+    }
+
+    template<typename T, typename... Args>
+    inline
+    void read(T &t, Args &... args) {
+        read(t);
+        read(args...);
+    }
+
+    template<typename T>
+    inline void write(T x) {
+        using U = std::make_unsigned_t<T>;
+        U value = static_cast<U>(x);
+        if constexpr (std::is_signed_v<T>) {
+            if (x < 0) {
+                value = static_cast<U>(U{0} - value);
+                putchar('-');
+            }
+        }
+        if (value > 9) write(value / 10);
+        putchar(value % 10 + '0');
+    }
+
+    template<typename T>
+    inline void writeln(T x) {
+        write(x);
+        putchar('\n');
+    }
 }
-inline void putchar(char c) {
-#if defined(__linux__) || defined(__APPLE__)
-    ::putchar_unlocked(static_cast<unsigned char>(c));
-#else
-    std::putchar(static_cast<unsigned char>(c));
-#endif
-}
-template<class T, class... Args> inline bool can_read(T& t, Args&... args) {
-    if (!fast_io_detail::read_integer(t, [] { return IO::getchar(); })) return false;
-    if constexpr (sizeof...(args)) return can_read(args...);
-    return true;
-}
-template<class T, class... Args> inline bool read(T& t, Args&... args) { return can_read(t, args...); }
-template<class T> inline void write(T x) {
-    char buf[std::numeric_limits<T>::digits10 + 3];
-    const auto r = std::to_chars(buf, buf + sizeof(buf), x);
-    for (const char* p = buf; p != r.ptr; ++p) IO::putchar(*p);
-}
-template<class T, class... Args> inline void writeln(T x, Args... args) {
-    write(x); putchar('\n');
-    if constexpr (sizeof...(args)) writeln(args...);
-}
-inline void flush() { if (std::fflush(stdout) != 0) std::abort(); }
-} // namespace IO
 
 namespace FastIO {
-inline fast_io_detail::Input input{false};
-inline fast_io_detail::Output output{false};
-inline void init() { input.init(); }
-inline int getchar() { return input.get(); }
-inline void putchar(char c) { output.put(c); }
-template<class T, class... Args> inline bool read(T& t, Args&... args) {
-    if (!input.read(t)) return false;
-    if constexpr (sizeof...(args)) return read(args...);
-    return true;
-}
-template<class T, class... Args> inline bool can_read(T& t, Args&... args) { return read(t, args...); }
-template<class T> inline void write(T x) { output.write(x); }
-template<class T, class... Args> inline void writeln(T x, Args... args) {
-    write(x); putchar('\n');
-    if constexpr (sizeof...(args)) writeln(args...);
-}
-inline void flush() { output.flush(); }
-} // namespace FastIO
 
+    static constexpr int MAXSIZE = 1024 * 1024;
+    static char input_buffer[MAXSIZE];
+    static char *ptr1 = input_buffer + MAXSIZE;
+    static char *ptr2 = input_buffer + MAXSIZE;
+    static char output_buffer[MAXSIZE];
+    static char *ptr = output_buffer;
+
+    inline static
+    int getchar() {
+        if (ptr1 == ptr2) {
+            ptr1 = input_buffer;
+            ptr2 = input_buffer + fread(input_buffer, 1, MAXSIZE, stdin);
+            if (ptr1 == ptr2) {
+                return EOF;
+            }
+        }
+        return static_cast<unsigned char>(*ptr1++);
+    }
+
+    template<typename T>
+    inline
+    bool can_read(T &t) {
+        int n = 0;
+        int c = getchar();
+        while (!isdigit(c)) {
+            if (c == EOF) return false;
+            n |= c == '-';
+            c = getchar();
+        }
+        using U = std::make_unsigned_t<T>;
+        U value = 0;
+        while (isdigit(c)) {
+            value = static_cast<U>(value * 10 + c - '0');
+            c = getchar();
+        }
+        if constexpr (std::is_signed_v<T>) {
+            if (n && value == static_cast<U>(std::numeric_limits<T>::max()) + U{1})
+                t = std::numeric_limits<T>::min();
+            else
+                t = n ? -static_cast<T>(value) : static_cast<T>(value);
+        } else {
+            t = n ? static_cast<T>(U{0} - value) : static_cast<T>(value);
+        }
+        return true;
+    }
+
+    template<typename T, typename... Args>
+    inline
+    bool can_read(T &t, Args &... args) {
+        return can_read(t) && can_read(args...);
+    }
+
+    template<typename T>
+    inline
+    void read(T &t) {
+        if (!can_read(t)) std::abort();
+    }
+
+    template<typename T, typename... Args>
+    inline
+    void read(T &t, Args &... args) {
+        read(t);
+        read(args...);
+    }
+
+    inline static
+    void putchar(const char &ch) {
+        if (ptr - output_buffer == MAXSIZE) {
+            if (fwrite(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
+            ptr = output_buffer;
+        }
+        *ptr++ = ch;
+    }
+
+    template<typename T>
+    inline void write(T x) {
+        using U = std::make_unsigned_t<T>;
+        U value = static_cast<U>(x);
+        if constexpr (std::is_signed_v<T>) {
+            if (x < 0) {
+                value = static_cast<U>(U{0} - value);
+                putchar('-');
+            }
+        }
+        if (value > 9) write(value / 10);
+        putchar(value % 10 + '0');
+    }
+
+    template<typename T>
+    inline static void writeln(T x) {
+        write(x);
+        putchar('\n');
+    }
+
+    // Execute this function after using write() on all numbers for output.
+    inline
+    void flush() {
+        if (fwrite(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
+        ptr = output_buffer;
+        if (fflush(stdout) != 0) std::abort();
+    }
+}
+
+// Usage: FasterIO::init(); ...; FasterIO::flush();
+// If freopen() is needed, call it before init(). Pipe input uses fread.
 namespace FasterIO {
-inline fast_io_detail::Input input{true};
-inline fast_io_detail::Output output{true};
-inline void init() { input.init(); }
-inline int getchar() { return input.get(); }
-inline void putchar(char c) { output.put(c); }
-template<class T, class... Args> inline bool read(T& t, Args&... args) {
-    if (!input.read(t)) return false;
-    if constexpr (sizeof...(args)) return read(args...);
-    return true;
+
+    static constexpr int MAXSIZE = 1024 * 1024;
+    static char *input_buffer = nullptr;
+    static char pipe_buffer[MAXSIZE];
+    static char *ptr0 = pipe_buffer;
+    static char *ptr1 = pipe_buffer;
+    static char output_buffer[MAXSIZE];
+    static char *ptr = output_buffer;
+    static size_t total_size = 0;
+
+    inline static
+    void init() {
+        if (input_buffer) munmap(input_buffer, total_size);
+        input_buffer = nullptr;
+        total_size = 0;
+        ptr0 = ptr1 = pipe_buffer;
+
+        struct stat sb;
+        int fd = fileno(stdin);
+        if (fd < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+            sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >
+            static_cast<uintmax_t>(PTRDIFF_MAX) || lseek(fd, 0, SEEK_CUR) != 0) return;
+
+        void *mapped = mmap(nullptr, static_cast<size_t>(sb.st_size),
+                            PROT_READ, MAP_PRIVATE, fd, 0);
+        if (mapped == MAP_FAILED) return;
+        input_buffer = static_cast<char *>(mapped);
+        total_size = static_cast<size_t>(sb.st_size);
+        ptr0 = input_buffer;
+        ptr1 = input_buffer + total_size;
+    }
+
+    inline static
+    int getchar() {
+        if (ptr0 == ptr1) {
+            if (input_buffer) return EOF;
+            ptr0 = pipe_buffer;
+            ptr1 = pipe_buffer + fread(pipe_buffer, 1, MAXSIZE, stdin);
+            if (ptr0 == ptr1) return EOF;
+        }
+        return static_cast<unsigned char>(*ptr0++);
+    }
+
+    template<typename T>
+    inline static
+    bool can_read(T &t) {
+        int n = 0;
+        int c = getchar();
+        while (!isdigit(c)) {
+            if (c == EOF) return false;
+            n |= c == '-';
+            c = getchar();
+        }
+        using U = std::make_unsigned_t<T>;
+        U value = 0;
+        while (isdigit(c)) {
+            value = static_cast<U>(value * 10 + c - '0');
+            c = getchar();
+        }
+        if constexpr (std::is_signed_v<T>) {
+            if (n && value == static_cast<U>(std::numeric_limits<T>::max()) + U{1})
+                t = std::numeric_limits<T>::min();
+            else
+                t = n ? -static_cast<T>(value) : static_cast<T>(value);
+        } else {
+            t = n ? static_cast<T>(U{0} - value) : static_cast<T>(value);
+        }
+        return true;
+    }
+
+    template<typename T, typename... Args>
+    inline
+    bool can_read(T &t, Args &... args) {
+        return can_read(t) && can_read(args...);
+    }
+
+    template<typename T>
+    inline static
+    void read(T &t) {
+        if (!can_read(t)) std::abort();
+    }
+
+    template<typename T, typename... Args>
+    inline
+    void read(T &t, Args &... args) {
+        read(t);
+        read(args...);
+    }
+
+    inline static
+    void putchar(const char &ch) {
+        if (ptr - output_buffer == MAXSIZE) {
+#ifdef __linux__
+            if (fwrite_unlocked(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
+#else
+            if (fwrite(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
+#endif
+            ptr = output_buffer;
+        }
+        *ptr++ = ch;
+    }
+
+    template<typename T>
+    inline void write(T x) {
+        using U = std::make_unsigned_t<T>;
+        U value = static_cast<U>(x);
+        if constexpr (std::is_signed_v<T>) {
+            if (x < 0) {
+                value = static_cast<U>(U{0} - value);
+                putchar('-');
+            }
+        }
+        if (value > 9) write(value / 10);
+        putchar(value % 10 + '0');
+    }
+
+    template<typename T>
+    inline void writeln(T x) {
+        write(x);
+        putchar('\n');
+    }
+
+    inline
+    void flush() {
+#ifdef __linux__
+        if (fwrite_unlocked(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
+#else
+        if (fwrite(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
+#endif
+        ptr = output_buffer;
+        if (fflush(stdout) != 0) std::abort();
+    }
 }
-template<class T, class... Args> inline bool can_read(T& t, Args&... args) { return read(t, args...); }
-template<class T> inline void write(T x) { output.write(x); }
-template<class T, class... Args> inline void writeln(T x, Args... args) {
-    write(x); putchar('\n');
-    if constexpr (sizeof...(args)) writeln(args...);
+
+// Usage: FastestIO::init(); ...; FastestIO::flush();
+// BlazingIO integer-only adaptation: sentinel scanning, 64 KiB read() refill,
+// and fixed-point decimal formatting. No cin/cout macros or external headers.
+// Source: https://github.com/purplesyringa/blazingio/tree/643a8f0e84fc82a3eeb0f4b9d2025c9e9c6aac77
+/*
+MIT License
+
+Copyright (c) 2024 Alisa Sireneva
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+namespace FastestIO {
+
+    static constexpr int MAXSIZE = 1024 * 1024;
+    static constexpr int INPUT_SIZE = 65536;
+    static unsigned char input_buffer[INPUT_SIZE + 1];
+    static unsigned char *ptr0 = input_buffer;
+    static unsigned char *ptr1 = input_buffer;
+    static unsigned char *mapped_buffer = nullptr;
+    static size_t total_size = 0;
+    static bool eof = false;
+    static char output_buffer[MAXSIZE];
+    static char *ptr = output_buffer;
+
+    inline static
+    void init() {
+        if (mapped_buffer) munmap(mapped_buffer, total_size + 1);
+        mapped_buffer = nullptr;
+        total_size = 0;
+        ptr0 = ptr1 = input_buffer;
+        eof = false;
+
+        struct stat sb;
+        int fd = fileno(stdin);
+        if (fd < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+            sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >=
+            static_cast<uintmax_t>(PTRDIFF_MAX) || lseek(fd, 0, SEEK_CUR) != 0) return;
+        const size_t size = static_cast<size_t>(sb.st_size);
+        const long page_size = sysconf(_SC_PAGESIZE);
+        if (page_size <= 0) return;
+        void *mapping = mmap(nullptr, size + 1, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+        if (mapping == MAP_FAILED) return;
+        auto *base = static_cast<unsigned char *>(mapping);
+        // When EOF is page-aligned, the sentinel needs its own anonymous page.
+        if (size % static_cast<size_t>(page_size) == 0 &&
+            mmap(base + size, 1, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+            munmap(base, size + 1);
+            return;
+        }
+        mapped_buffer = base;
+        total_size = size;
+        ptr0 = base;
+        ptr1 = base + size;
+        *ptr1 = '\n';
+    }
+
+    inline static
+    bool fetch() {
+        if (ptr0 != ptr1) return true;
+        if (mapped_buffer || eof) return false;
+        ssize_t n;
+        do {
+            n = ::read(STDIN_FILENO, input_buffer, INPUT_SIZE);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) std::abort();
+        ptr0 = input_buffer;
+        ptr1 = input_buffer + n;
+        *ptr1 = '\n';
+        eof = n == 0;
+        return !eof;
+    }
+
+    inline static
+    int getchar() {
+        return fetch() ? *ptr0++ : EOF;
+    }
+
+    template<typename T>
+    inline
+    bool can_read(T &t) {
+        // Input contract: whitespace-separated, representable decimal integers.
+        do {
+            if (!fetch()) return false;
+            while (*ptr0 <= ' ' && ptr0 != ptr1) ++ptr0;
+        } while (ptr0 == ptr1);
+
+        const bool negative = *ptr0 == '-';
+        if (negative || *ptr0 == '+') {
+            ++ptr0;
+            if (!fetch()) return false;
+        }
+        unsigned c = *ptr0;
+        if ((c ^ '0') > 9) return false;
+        using U = std::make_unsigned_t<T>;
+        U value = 0;
+        // The sentinel makes the inner digit loop independent of the buffer end.
+        do {
+            auto *p = ptr0;
+            do {
+                value = static_cast<U>(value * 10 + (c & 15));
+            } while (((c = *++p) ^ '0') <= 9);
+            ptr0 = p;
+        } while (ptr0 == ptr1 && fetch() && ((c = *ptr0) ^ '0') <= 9);
+
+        if (ptr0 != ptr1) {
+            if (*ptr0 > ' ') return false;
+            ++ptr0;
+        }
+        if constexpr (std::is_signed_v<T>) {
+            if (negative && value == static_cast<U>(std::numeric_limits<T>::max()) + U{1})
+                t = std::numeric_limits<T>::min();
+            else
+                t = negative ? -static_cast<T>(value) : static_cast<T>(value);
+        } else {
+            t = negative ? static_cast<T>(U{0} - value) : static_cast<T>(value);
+        }
+        return true;
+    }
+
+    template<typename T, typename... Args>
+    inline
+    bool can_read(T &t, Args &... args) {
+        return can_read(t) && can_read(args...);
+    }
+
+    template<typename T>
+    inline
+    void read(T &t) {
+        if (!can_read(t)) std::abort();
+    }
+
+    template<typename T, typename... Args>
+    inline
+    void read(T &t, Args &... args) {
+        read(t);
+        read(args...);
+    }
+
+    inline
+    void flush() {
+        char *p = output_buffer;
+        while (p != ptr) {
+            ssize_t n = ::write(STDOUT_FILENO, p, static_cast<size_t>(ptr - p));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) std::abort();
+            p += n;
+        }
+        ptr = output_buffer;
+    }
+
+    inline static
+    void putchar(const char &ch) {
+        if (ptr - output_buffer == MAXSIZE) flush();
+        *ptr++ = ch;
+    }
+
+    static constexpr auto decimal_lut = [] {
+        std::array<std::array<char, 2>, 100> table{};
+        for (int i = 0; i < 100; ++i)
+            table[i] = {static_cast<char>('0' + i / 10), static_cast<char>('0' + i % 10)};
+        return table;
+    }();
+
+    static constexpr auto powers_of_ten = [] {
+        std::array<uint64_t, 20> table{};
+        table[1] = 10;
+        for (size_t i = 2; i < table.size(); ++i) table[i] = table[i - 1] * 10;
+        return table;
+    }();
+
+    inline static
+    int decimal_digits(uint64_t value) {
+        const int t = ((64 - __builtin_clzll(value | 1)) * 1233) >> 12;
+        return t + 1 - (value < powers_of_ten[t]);
+    }
+
+#if defined(__SIZEOF_INT128__)
+    inline static
+    uint64_t umul128(uint64_t a, uint64_t b, uint64_t &high) {
+        __uint128_t product = static_cast<__uint128_t>(a) * b;
+        high = static_cast<uint64_t>(product >> 64);
+        return static_cast<uint64_t>(product);
+    }
+#endif
+
+    template<typename T>
+    inline void write(T x) {
+        using U = std::make_unsigned_t<T>;
+        U value = static_cast<U>(x);
+        if (output_buffer + MAXSIZE - ptr < 24) flush();
+        if constexpr (std::is_signed_v<T>) {
+            if (x < 0) {
+                *ptr++ = '-';
+                value = static_cast<U>(U{0} - value);
+            }
+        }
+        if constexpr (sizeof(T) == 4) {
+            char buf[10];
+            uint64_t n = 1441151881ULL * value;
+            int shift = 57;
+            uint64_t mask = ~0ULL >> 7;
+            for (int i = 0; i < 5; ++i) {
+                memcpy(buf + i * 2, decimal_lut[n >> shift].data(), 2);
+                n = (n & mask) * 25;
+                shift -= 2;
+                mask >>= 2;
+            }
+            int digits = decimal_digits(value);
+            memcpy(ptr, buf + 10 - digits, digits);
+            ptr += digits;
+#if defined(__SIZEOF_INT128__)
+        } else if constexpr (sizeof(T) == 8) {
+            char buf[20];
+            uint64_t high, tmp;
+            uint64_t low = umul128(18, value, high);
+            umul128(0x725dd1d243aba0e8ULL, value, tmp);
+            high += __builtin_add_overflow(low, tmp + 1, &low);
+            for (int i = 0; i < 10; ++i) {
+                memcpy(buf + i * 2, decimal_lut[high].data(), 2);
+                low = umul128(100, low, high);
+            }
+            int digits = decimal_digits(value);
+            memcpy(ptr, buf + 20 - digits, digits);
+            ptr += digits;
+#endif
+        } else {
+            auto result = std::to_chars(ptr, output_buffer + MAXSIZE, value);
+            if (result.ec != std::errc{}) std::abort();
+            ptr = result.ptr;
+        }
+    }
+
+    template<typename T>
+    inline void writeln(T x) {
+        write(x);
+        putchar('\n');
+    }
 }
-inline void flush() { output.flush(); }
-} // namespace FasterIO
