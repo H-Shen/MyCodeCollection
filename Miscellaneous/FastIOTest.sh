@@ -14,7 +14,7 @@ trap 'rm -rf -- "$work"' EXIT
 CXX=${CXX:-g++}
 read -r -a flags <<< "${CXXFLAGS:--O2}"
 "$CXX" -std=c++23 -Wall -Wextra "${flags[@]}" FastIOTest.cpp -o "$work/test"
-backends=(mmap fread unlocked locked stdio cin-fast cin)
+backends=(mmap fread fastest unlocked locked stdio cin-fast cin)
 header=${BLAZINGIO_HEADER:-}
 revision=643a8f0e84fc82a3eeb0f4b9d2025c9e9c6aac77
 if [[ ${FETCH_BLAZINGIO:-0} == 1 && -z $header ]]; then
@@ -31,24 +31,30 @@ else
     echo 'BlazingIO skipped (set FETCH_BLAZINGIO=1 or BLAZINGIO_HEADER).' >&2
 fi
 printf 'Compiler: '; "$CXX" --version | head -n 1
-printf 'Flags: %s\nCount: %s; runs: %s\n' "${flags[*]}" "$count" "$runs"
+printf 'Input: real stdin pipe only; mmap label means FasterIO fread fallback.\nFlags: %s\nCount: %s; runs: %s\n' "${flags[*]}" "$count" "$runs"
 printf 'CPU: '; awk -F': ' '/model name/{print $2; exit}' /proc/cpuinfo
 printf '0 -1 -2147483648 2147483647 -9223372036854775808 9223372036854775807 18446744073709551615' > "$work/edges"
 tr ' ' '\n' < "$work/edges" > "$work/expected_edges"; printf '\n' >> "$work/expected_edges"
-"$work/test" self-test < "$work/edges" > "$work/actual"; cmp "$work/expected_edges" "$work/actual"
-cat "$work/edges" | "$work/test" self-test > "$work/actual"; cmp "$work/expected_edges" "$work/actual"
+for backend in mmap fread fastest unlocked locked; do
+    "$work/test" self-test "$backend" < "$work/edges" > "$work/actual"
+    cmp "$work/expected_edges" "$work/actual"
+    cat "$work/edges" | "$work/test" self-test "$backend" > "$work/actual"
+    cmp "$work/expected_edges" "$work/actual"
+done
 # Bash time includes initialization, page faults, generation (output), flush and exit.
 # Pipe cases also include the producer/consumer; file and pipe are separate workloads.
 TIMEFORMAT='%3R'
 median() { sort -n "$1" | awk '{a[NR]=$1} END {if(NR%2) printf "%.3f",a[(NR+1)/2]; else printf "%.3f",(a[NR/2]+a[NR/2+1])/2}'; }
 failed=0
-for profile in wide small; do
+for profile in int32 int64; do
     "$work/test" out cin-fast "$count" "$profile" > "$work/input"
     "$work/test" in cin-fast "$count" "$profile" < "$work/input" > "$work/checksum"
+    "$work/test" out fastest "$count" "$profile" > "$work/actual"
+    cmp "$work/input" "$work/actual"
     bytes=$(wc -c < "$work/input")
     printf '\nProfile: %s (%s bytes)\n' "$profile" "$bytes"
     printf '%-12s %-12s %12s %12s\n' backend workload median_s MiB/s
-    for workload in input-file input-pipe output-file; do
+    for workload in input-pipe; do
         for backend in "${backends[@]}"; do
             exe="$work/test"; [[ $backend != blazingio ]] || exe="$work/blazing"
             : > "$work/times"
@@ -56,7 +62,7 @@ for profile in wide small; do
             for ((r=0;r<runs;r++)); do
                 case $workload in
                     input-file) if ! { time "$exe" in "$backend" "$count" "$profile" < "$work/input" > "$work/actual"; } 2> "$work/time"; then ok=0; fi ;;
-                    input-pipe) if ! { time cat "$work/input" | "$exe" in "$backend" "$count" "$profile" > "$work/actual"; } 2> "$work/time"; then ok=0; fi ;;
+                    input-pipe) if ! { time cat "$work/input" | "$exe" pipe "$backend" "$count" "$profile" > "$work/actual"; } 2> "$work/time"; then ok=0; fi ;;
                     output-file) if ! { time "$exe" out "$backend" "$count" "$profile" > "$work/actual"; } 2> "$work/time"; then ok=0; fi ;;
                 esac
                 expected="$work/checksum"; [[ $workload != output-file ]] || expected="$work/input"
