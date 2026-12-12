@@ -732,3 +732,61 @@ namespace FastestIO {
         putchar('\n');
     }
 }
+
+
+#ifdef FASTIO_BENCHMARK
+
+template<typename T, typename Reader>
+int benchmark(size_t count, Reader read) {
+    uint64_t checksum = 0;
+    for (size_t i = 0; i < count; ++i) {
+        T x;
+        if (!read(x)) return 1;
+        checksum += static_cast<uint64_t>(x);
+    }
+    std::cout << checksum << '\n';
+    return 0;
+}
+
+template<typename T>
+int run_benchmark(const std::string &name, size_t count) {
+    if (name == "generate") {
+        std::mt19937_64 rng(42);
+        std::uniform_int_distribution<T> dist(
+            std::numeric_limits<T>::min(), std::numeric_limits<T>::max());
+        std::ios::sync_with_stdio(false);
+        uint64_t checksum = 0;
+        for (size_t i = 0; i < count; ++i) {
+            T x = i == 0 ? std::numeric_limits<T>::min() :
+                  i == 1 ? std::numeric_limits<T>::max() : dist(rng);
+            std::cout << x << '\n';
+            checksum += static_cast<uint64_t>(x);
+        }
+        std::cerr << checksum << '\n';
+        return 0;
+    }
+
+    if (name == "IO") return benchmark<T>(count, [](T &x) { return IO::can_read(x); });
+    if (name == "Temp") return benchmark<T>(count, [](T &x) { return Temp::can_read(x); });
+    if (name == "FastIO") return benchmark<T>(count, [](T &x) { return FastIO::can_read(x); });
+    if (name == "FasterIO") {
+        FasterIO::init();
+        return benchmark<T>(count, [](T &x) { return FasterIO::can_read(x); });
+    }
+    if (name == "FastestIO") {
+        FastestIO::init();
+        return benchmark<T>(count, [](T &x) { return FastestIO::can_read(x); });
+    }
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    const size_t count = std::stoull(argv[3]);
+    const std::string type = argv[2];
+    if (type == "int32") return run_benchmark<int32_t>(argv[1], count);
+    if (type == "int64") return run_benchmark<int64_t>(argv[1], count);
+    return 2;
+}
+
+#endif
