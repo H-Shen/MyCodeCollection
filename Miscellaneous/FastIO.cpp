@@ -17,7 +17,7 @@
 #include <charconv>
 #include <cerrno>
 
-// For FasterIO, Linux/Unix specific
+// Linux memory mapping and POSIX I/O
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -96,25 +96,51 @@ namespace FastIO {
 
     static constexpr int MAXSIZE = 1024 * 1024;
     static char input_buffer[MAXSIZE];
-    static char *ptr1 = input_buffer + MAXSIZE;
-    static char *ptr2 = input_buffer + MAXSIZE;
+    static const char *ptr1 = input_buffer;
+    static const char *ptr2 = input_buffer;
+    static bool initialized = false;
+    static bool mapped = false;
     static char output_buffer[MAXSIZE];
     static char *ptr = output_buffer;
 
     inline static
+    void init() {
+        if (initialized) return;
+        initialized = true;
+
+        struct stat sb;
+        if (fstat(STDIN_FILENO, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+            sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >=
+                static_cast<uintmax_t>(PTRDIFF_MAX) ||
+            lseek(STDIN_FILENO, 0, SEEK_CUR) != 0) return;
+
+        const size_t size = static_cast<size_t>(sb.st_size);
+        void *mapping = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, STDIN_FILENO, 0);
+        if (mapping == MAP_FAILED) return;
+        ptr1 = static_cast<const char *>(mapping);
+        ptr2 = ptr1 + size;
+        mapped = true;
+    }
+
+    inline static
+    bool fetch() {
+        if (!initialized) init();
+        if (ptr1 != ptr2) return true;
+        if (mapped) return false;
+
+        ssize_t n;
+        do {
+            n = ::read(STDIN_FILENO, input_buffer, MAXSIZE);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) std::abort();
+        ptr1 = input_buffer;
+        ptr2 = input_buffer + n;
+        return n != 0;
+    }
+
+    inline static
     int getchar() {
-        if (ptr1 == ptr2) {
-            ptr1 = input_buffer;
-            ssize_t n;
-            do {
-                n = ::read(STDIN_FILENO, input_buffer, MAXSIZE);
-            } while (n < 0 && errno == EINTR);
-            if (n < 0) std::abort();
-            ptr2 = input_buffer + n;
-            if (ptr1 == ptr2) {
-                return EOF;
-            }
-        }
+        if (ptr1 == ptr2 && !fetch()) return EOF;
         return static_cast<unsigned char>(*ptr1++);
     }
 
