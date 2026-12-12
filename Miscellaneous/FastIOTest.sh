@@ -57,3 +57,13 @@ for type in string-short string-long string-line; do
     "$work/bench" cout-fast "$type" "$count" > "$work/expected"
     for ns in StringIO-out cout-fast; do measure "$ns" "$type" out; done
 done
+
+printf '\nmixed input (%s records, stdin pipe)\n' "$count"
+printf '%-12s %s\n' Namespace Median_s
+"$work/bench" generate mixed "$count" > "$work/input" 2> "$work/expected"
+for ns in FasterIO cin-fast; do measure "$ns" mixed in; done
+
+printf '\nmixed output (%s records, stdout pipe)\n' "$count"
+printf '%-12s %s\n' Namespace Median_s
+"$work/bench" cout-fast mixed "$count" > "$work/expected"
+for ns in FasterIO-out cout-fast; do measure "$ns" mixed out; done
