@@ -8,9 +8,9 @@
 // See FastIOTest.sh for benchmarks.
 
 /**
- * Independent integer I/O namespaces: NormalIO/IO/FastIO/FasterIO.
+ * Independent integer I/O namespaces: IO/FastIO/FasterIO.
  * DoubleIO handles double input and output.
- * NormalIO is a locked stdio benchmark baseline. Input integers must be in range.
+ * Input integers must be in range.
  */
 
 #include <bits/extc++.h>
@@ -89,74 +89,6 @@ namespace IO {
     template<typename T, typename... Args>
     inline void writeln(T t, Args... args) {
         writeln(t); writeln(args...);
-    }
-}
-
-// Use getchar()/putchar() instead
-// For test only
-namespace NormalIO {
-    template<typename T>
-    inline
-    bool can_read(T &t) {
-        int n = 0;
-        int c = getchar();
-        while (!isdigit(c)) {
-            if (c == EOF) return false;
-            n |= c == '-';
-            c = getchar();
-        }
-        std::make_unsigned_t<T> value = 0;
-        while (isdigit(c)) {
-            value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
-            c = getchar();
-        }
-        if constexpr (std::is_signed_v<T>) {
-            if (n && value == static_cast<std::make_unsigned_t<T>>(std::numeric_limits<T>::max()) + std::make_unsigned_t<T>{1})
-                t = std::numeric_limits<T>::min();
-            else
-                t = n ? -static_cast<T>(value) : static_cast<T>(value);
-        } else {
-            t = n ? static_cast<T>(std::make_unsigned_t<T>{0} - value) : static_cast<T>(value);
-        }
-        return true;
-    }
-
-    template<typename T, typename... Args>
-    inline
-    bool can_read(T &t, Args &... args) {
-        return can_read(t) && can_read(args...);
-    }
-
-    template<typename T>
-    inline
-    void read(T &t) {
-        if (!can_read(t)) std::abort();
-    }
-
-    template<typename T, typename... Args>
-    inline
-    void read(T &t, Args &... args) {
-        read(t);
-        read(args...);
-    }
-
-    template<typename T>
-    inline void write(T x) {
-        std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
-        if constexpr (std::is_signed_v<T>) {
-            if (x < 0) {
-                value = static_cast<std::make_unsigned_t<T>>(std::make_unsigned_t<T>{0} - value);
-                putchar('-');
-            }
-        }
-        if (value > 9) write(value / 10);
-        putchar(value % 10 + '0');
-    }
-
-    template<typename T>
-    inline void writeln(T x) {
-        write(x);
-        putchar('\n');
     }
 }
 
@@ -743,7 +675,6 @@ int run_benchmark(const std::string &name, size_t count) {
     }
 
     if (name == "IO") return benchmark<T>(count, [](T &x) { return IO::can_read(x); });
-    if (name == "NormalIO") return benchmark<T>(count, [](T &x) { return NormalIO::can_read(x); });
     if (name == "FastIO") return benchmark<T>(count, [](T &x) { return FastIO::can_read(x); });
     if (name == "FasterIO") {
         FasterIO::init();
