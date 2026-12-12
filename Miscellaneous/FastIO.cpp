@@ -10,7 +10,7 @@
 /**
  * Independent integer I/O namespaces: IO/FastIO/FasterIO/FastestIO.
  * DoubleIO handles double input and output.
- * Temp is a locked stdio benchmark baseline. Input integers must be in range.
+ * NormalIO is a locked stdio benchmark baseline. Input integers must be in range.
  */
 
 #include <bits/extc++.h>
@@ -94,7 +94,7 @@ namespace IO {
 
 // Use getchar()/putchar() instead
 // For test only
-namespace Temp {
+namespace NormalIO {
     template<typename T>
     inline
     bool can_read(T &t) {
@@ -869,7 +869,7 @@ int run_benchmark(const std::string &name, size_t count) {
     }
 
     if (name == "IO") return benchmark<T>(count, [](T &x) { return IO::can_read(x); });
-    if (name == "Temp") return benchmark<T>(count, [](T &x) { return Temp::can_read(x); });
+    if (name == "NormalIO") return benchmark<T>(count, [](T &x) { return NormalIO::can_read(x); });
     if (name == "FastIO") return benchmark<T>(count, [](T &x) { return FastIO::can_read(x); });
     if (name == "FasterIO") {
         FasterIO::init();
