@@ -43,3 +43,17 @@ printf '\ndouble output (%s values, fixed 9 decimals, stdout pipe)\n' "$count"
 printf '%-12s %s\n' Namespace Median_s
 "$work/bench" cout-fast double-fixed "$count" > "$work/expected"
 for ns in DoubleIO-out cout-fast; do measure "$ns" double-fixed out; done
+
+# Limit string workloads to 500000 values to keep long-string files manageable.
+if ((count > 500000)); then count=500000; fi
+for type in string-short string-long string-line; do
+    "$work/bench" generate "$type" "$count" > "$work/input" 2> "$work/expected"
+    printf '\n%s (%s values, stdin pipe)\n' "$type" "$count"
+    printf '%-12s %s\n' Namespace Median_s
+    for ns in StringIO cin-fast; do measure "$ns" "$type" in; done
+    if [[ $type == string-line ]]; then continue; fi
+    printf '\n%s output (%s values, stdout pipe)\n' "$type" "$count"
+    printf '%-12s %s\n' Namespace Median_s
+    "$work/bench" cout-fast "$type" "$count" > "$work/expected"
+    for ns in StringIO-out cout-fast; do measure "$ns" "$type" out; done
+done
