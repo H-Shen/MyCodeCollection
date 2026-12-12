@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: bash FastIOTest.sh [count=10000000] [runs=3]
 set -euo pipefail
+export LC_ALL=C
 cd -- "$(dirname -- "$0")"
 
 count=${1:-10000000}
@@ -12,16 +13,33 @@ trap 'rm -rf -- "$work"' EXIT
 "${CXX:-g++}" -std=c++23 -O2 -DFASTIO_BENCHMARK FastIO.cpp -o "$work/bench"
 TIMEFORMAT='%3R'
 
-for type in int32 int64; do
-    "$work/bench" generate "$type" "$count" > "$work/input" 2> "$work/expected"
-    printf '\n%s (%s integers, stdin pipe)\n' "$type" "$count"
-    printf '%-12s %s\n' Namespace Median_s
-
-    for ns in IO Temp FastIO FasterIO FastestIO; do
-        for ((i=0; i<runs; ++i)); do
+measure() {
+    local ns=$1 type=$2 direction=$3 i
+    : > "$work/times"
+    for ((i=0; i<runs; ++i)); do
+        if [[ $direction == in ]]; then
             { time cat "$work/input" | "$work/bench" "$ns" "$type" "$count" > "$work/actual"; } 2> "$work/time"
-            cmp -s "$work/expected" "$work/actual"
-            cat "$work/time"
-        done | sort -n | awk -v ns="$ns" '{a[NR]=$1} END {printf "%-12s %.3f\n",ns,(a[int((NR+1)/2)]+a[int((NR+2)/2)])/2}'
+        else
+            { time "$work/bench" "$ns" "$type" "$count" | cat > "$work/actual"; } 2> "$work/time"
+        fi
+        cmp "$work/expected" "$work/actual"
+        cat "$work/time" >> "$work/times"
     done
+    sort -n "$work/times" | awk -v ns="$ns" '{a[NR]=$1} END {printf "%-12s %.3f\n",ns,(a[int((NR+1)/2)]+a[int((NR+2)/2)])/2}'
+}
+
+for type in int32 int64 double-fixed double-scientific; do
+    "$work/bench" generate "$type" "$count" > "$work/input" 2> "$work/expected"
+    printf '\n%s (%s values, stdin pipe)\n' "$type" "$count"
+    printf '%-12s %s\n' Namespace Median_s
+    if [[ $type == double-* ]]; then
+        for ns in DoubleIO cin-fast; do measure "$ns" "$type" in; done
+    else
+        for ns in IO Temp FastIO FasterIO FastestIO; do measure "$ns" "$type" in; done
+    fi
 done
+
+printf '\ndouble output (%s values, fixed 9 decimals, stdout pipe)\n' "$count"
+printf '%-12s %s\n' Namespace Median_s
+"$work/bench" cout-fast double-fixed "$count" > "$work/expected"
+for ns in DoubleIO-out cout-fast; do measure "$ns" double-fixed out; done
