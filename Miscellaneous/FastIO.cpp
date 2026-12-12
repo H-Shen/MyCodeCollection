@@ -432,108 +432,135 @@ SOFTWARE.
 */
 namespace FastestIO {
 
-    static constexpr int MAXSIZE = 1024 * 1024;
-    static constexpr int INPUT_SIZE = 65536;
+    static constexpr size_t INPUT_SIZE = 64 * 1024;
+    static constexpr size_t MAXSIZE = 1024 * 1024;
+    static constexpr unsigned DECIMAL_BASE = 10;
+    static constexpr unsigned DIGIT_MASK = 0x0f;
+    static constexpr unsigned char SENTINEL = '\n';
+
     static unsigned char input_buffer[INPUT_SIZE + 1];
-    static unsigned char *ptr0 = input_buffer;
-    static unsigned char *ptr1 = input_buffer;
+    static unsigned char *input_ptr = input_buffer;
+    static unsigned char *input_end = input_buffer;
     static unsigned char *mapped_buffer = nullptr;
     static size_t total_size = 0;
     static bool eof = false;
+
     static char output_buffer[MAXSIZE];
-    static char *ptr = output_buffer;
+    static char *output_ptr = output_buffer;
 
     inline static
     void init() {
         if (mapped_buffer) munmap(mapped_buffer, total_size + 1);
         mapped_buffer = nullptr;
         total_size = 0;
-        ptr0 = ptr1 = input_buffer;
+        input_ptr = input_end = input_buffer;
         eof = false;
 
         struct stat sb;
-        int fd = fileno(stdin);
-        if (fd < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+        if (fstat(STDIN_FILENO, &sb) != 0 || !S_ISREG(sb.st_mode) ||
             sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >=
-            static_cast<uintmax_t>(PTRDIFF_MAX) || lseek(fd, 0, SEEK_CUR) != 0) return;
+                static_cast<uintmax_t>(PTRDIFF_MAX) ||
+            lseek(STDIN_FILENO, 0, SEEK_CUR) != 0) return;
+
         const size_t size = static_cast<size_t>(sb.st_size);
         const long page_size = sysconf(_SC_PAGESIZE);
         if (page_size <= 0) return;
-        void *mapping = mmap(nullptr, size + 1, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+
+        void *mapping = mmap(nullptr, size + 1, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE, STDIN_FILENO, 0);
         if (mapping == MAP_FAILED) return;
         auto *base = static_cast<unsigned char *>(mapping);
-        // When EOF is page-aligned, the sentinel needs its own anonymous page.
+
+        // A page-aligned EOF requires an anonymous page for the sentinel.
         if (size % static_cast<size_t>(page_size) == 0 &&
             mmap(base + size, 1, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
             munmap(base, size + 1);
             return;
         }
+
         mapped_buffer = base;
         total_size = size;
-        ptr0 = base;
-        ptr1 = base + size;
-        *ptr1 = '\n';
+        input_ptr = base;
+        input_end = base + size;
+        *input_end = SENTINEL;
     }
 
     inline static
     bool fetch() {
-        if (ptr0 != ptr1) return true;
+        if (input_ptr != input_end) return true;
         if (mapped_buffer || eof) return false;
+
         ssize_t n;
         do {
             n = ::read(STDIN_FILENO, input_buffer, INPUT_SIZE);
         } while (n < 0 && errno == EINTR);
         if (n < 0) std::abort();
-        ptr0 = input_buffer;
-        ptr1 = input_buffer + n;
-        *ptr1 = '\n';
+
+        input_ptr = input_buffer;
+        input_end = input_buffer + n;
+        *input_end = SENTINEL;
         eof = n == 0;
         return !eof;
     }
 
     inline static
     int getchar() {
-        return fetch() ? *ptr0++ : EOF;
+        return fetch() ? *input_ptr++ : EOF;
+    }
+
+    inline static
+    bool is_digit(unsigned c) {
+        return (c ^ '0') < DECIMAL_BASE;
     }
 
     template<typename T>
     inline
     bool can_read(T &t) {
-        // Input contract: whitespace-separated, representable decimal integers.
+        static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                      sizeof(T) <= sizeof(uint64_t));
+
+        // Input must contain whitespace-separated, representable integers.
         do {
             if (!fetch()) return false;
-            while (*ptr0 <= ' ' && ptr0 != ptr1) ++ptr0;
-        } while (ptr0 == ptr1);
+            while (input_ptr != input_end && *input_ptr <= ' ') ++input_ptr;
+        } while (input_ptr == input_end);
 
-        const bool negative = *ptr0 == '-';
-        if (negative || *ptr0 == '+') {
-            ++ptr0;
+        const bool negative = *input_ptr == '-';
+        if (negative || *input_ptr == '+') {
+            ++input_ptr;
             if (!fetch()) return false;
         }
-        unsigned c = *ptr0;
-        if ((c ^ '0') > 9) return false;
+
+        unsigned c = *input_ptr;
+        if (!is_digit(c)) return false;
         std::make_unsigned_t<T> value = 0;
-        // The sentinel makes the inner digit loop independent of the buffer end.
-        do {
-            auto *p = ptr0;
-            do {
-                value = static_cast<std::make_unsigned_t<T>>(value * 10 + (c & 15));
-            } while (((c = *++p) ^ '0') <= 9);
-            ptr0 = p;
-        } while (ptr0 == ptr1 && fetch() && ((c = *ptr0) ^ '0') <= 9);
 
-        if (ptr0 != ptr1) {
-            if (*ptr0 > ' ') return false;
-            ++ptr0;
+        // The sentinel ends each digit scan without a per-byte bounds check.
+        // A token may continue in the next chunk.
+        do {
+            auto *p = input_ptr;
+            do {
+                value = static_cast<std::make_unsigned_t<T>>(
+                    value * DECIMAL_BASE + (c & DIGIT_MASK));
+            } while (is_digit(c = *++p));
+            input_ptr = p;
+        } while (input_ptr == input_end && fetch() && is_digit(c = *input_ptr));
+
+        if (input_ptr != input_end) {
+            if (*input_ptr > ' ') return false;
+            ++input_ptr;
         }
+
         if constexpr (std::is_signed_v<T>) {
-            if (negative && value == static_cast<std::make_unsigned_t<T>>(std::numeric_limits<T>::max()) + std::make_unsigned_t<T>{1})
+            constexpr auto min_magnitude = static_cast<std::make_unsigned_t<T>>(
+                std::numeric_limits<T>::max()) + std::make_unsigned_t<T>{1};
+            if (negative && value == min_magnitude)
                 t = std::numeric_limits<T>::min();
             else
                 t = negative ? -static_cast<T>(value) : static_cast<T>(value);
         } else {
-            t = negative ? static_cast<T>(std::make_unsigned_t<T>{0} - value) : static_cast<T>(value);
+            t = negative ? static_cast<T>(-value) : static_cast<T>(value);
         }
         return true;
     }
@@ -560,93 +587,142 @@ namespace FastestIO {
     inline
     void flush() {
         char *p = output_buffer;
-        while (p != ptr) {
-            ssize_t n = ::write(STDOUT_FILENO, p, static_cast<size_t>(ptr - p));
+        while (p != output_ptr) {
+            const ssize_t n = ::write(STDOUT_FILENO, p,
+                                      static_cast<size_t>(output_ptr - p));
             if (n < 0 && errno == EINTR) continue;
             if (n <= 0) std::abort();
             p += n;
         }
-        ptr = output_buffer;
+        output_ptr = output_buffer;
     }
 
     inline static
     void putchar(const char &ch) {
-        if (ptr - output_buffer == MAXSIZE) flush();
-        *ptr++ = ch;
+        if (output_ptr == output_buffer + MAXSIZE) flush();
+        *output_ptr++ = ch;
     }
 
+    // Decimal pairs and the maximum number of digits of each unsigned type.
+    static constexpr int DIGITS_PER_PAIR = 2;
+    static constexpr unsigned PAIR_BASE = DECIMAL_BASE * DECIMAL_BASE;
+    static constexpr int UINT32_DIGITS = std::numeric_limits<uint32_t>::digits10 + 1;
+    static constexpr int UINT64_DIGITS = std::numeric_limits<uint64_t>::digits10 + 1;
+    static constexpr int OUTPUT_RESERVE = UINT64_DIGITS + 1; // optional sign
+    static constexpr int WORD_BITS = std::numeric_limits<uint64_t>::digits;
+
     static constexpr auto decimal_lut = [] {
-        std::array<std::array<char, 2>, 100> table{};
-        for (int i = 0; i < 100; ++i)
-            table[i] = {static_cast<char>('0' + i / 10), static_cast<char>('0' + i % 10)};
+        std::array<std::array<char, DIGITS_PER_PAIR>, PAIR_BASE> table{};
+        for (unsigned i = 0; i < PAIR_BASE; ++i) {
+            table[i] = {static_cast<char>('0' + i / DECIMAL_BASE),
+                        static_cast<char>('0' + i % DECIMAL_BASE)};
+        }
         return table;
     }();
 
     static constexpr auto powers_of_ten = [] {
-        std::array<uint64_t, 20> table{};
-        table[1] = 10;
-        for (size_t i = 2; i < table.size(); ++i) table[i] = table[i - 1] * 10;
+        std::array<uint64_t, UINT64_DIGITS> table{};
+        table[0] = 1;
+        for (size_t i = 1; i < table.size(); ++i)
+            table[i] = table[i - 1] * DECIMAL_BASE;
         return table;
     }();
 
     inline static
     int decimal_digits(uint64_t value) {
-        const int t = ((64 - __builtin_clzll(value | 1)) * 1233) >> 12;
-        return t + 1 - (value < powers_of_ten[t]);
+        if (value == 0) return 1;
+
+        // 1233 / 2^12 approximates log10(2); correct against the exact power.
+        constexpr int LOG10_2_NUMERATOR = 1233;
+        constexpr int LOG10_2_SHIFT = 12;
+        const int bit_length = WORD_BITS - __builtin_clzll(value);
+        const int estimate = (bit_length * LOG10_2_NUMERATOR) >> LOG10_2_SHIFT;
+        return estimate + 1 - (value < powers_of_ten[estimate]);
+    }
+
+    inline static
+    void write_uint32(uint32_t value) {
+        // 7 integer bits hold a decimal pair; the remaining 57 are fractional.
+        // ceil(2^57 / 10^8) is the fixed-point reciprocal used by BlazingIO.
+        constexpr int PAIR_BITS = 7;
+        constexpr int FRACTION_BITS = WORD_BITS - PAIR_BITS;
+        constexpr uint64_t DECIMAL_SCALE = powers_of_ten[UINT32_DIGITS - DIGITS_PER_PAIR];
+        constexpr uint64_t RECIPROCAL = ((uint64_t{1} << FRACTION_BITS) +
+                                         DECIMAL_SCALE - 1) / DECIMAL_SCALE;
+        // 100 = 25 * 2^2; absorb the power of two into the shift and mask.
+        constexpr int PAIR_SHIFT = 2;
+        constexpr unsigned PAIR_MULTIPLIER = PAIR_BASE >> PAIR_SHIFT;
+
+        char buf[UINT32_DIGITS];
+        uint64_t n = RECIPROCAL * value;
+        int shift = FRACTION_BITS;
+        uint64_t mask = (uint64_t{1} << FRACTION_BITS) - 1;
+        for (int i = 0; i < UINT32_DIGITS; i += DIGITS_PER_PAIR) {
+            memcpy(buf + i, decimal_lut[n >> shift].data(), DIGITS_PER_PAIR);
+            n = (n & mask) * PAIR_MULTIPLIER;
+            shift -= PAIR_SHIFT;
+            mask >>= PAIR_SHIFT;
+        }
+
+        const int digits = decimal_digits(value);
+        memcpy(output_ptr, buf + UINT32_DIGITS - digits, digits);
+        output_ptr += digits;
     }
 
 #if defined(__SIZEOF_INT128__)
     inline static
     uint64_t umul128(uint64_t a, uint64_t b, uint64_t &high) {
-        __uint128_t product = static_cast<__uint128_t>(a) * b;
-        high = static_cast<uint64_t>(product >> 64);
+        const __uint128_t product = static_cast<__uint128_t>(a) * b;
+        high = static_cast<uint64_t>(product >> WORD_BITS);
         return static_cast<uint64_t>(product);
+    }
+
+    inline static
+    void write_uint64(uint64_t value) {
+        // ceil(2^128 / 10^18), split into its high and low 64-bit words.
+        constexpr uint64_t RECIPROCAL_HIGH = 18;
+        constexpr uint64_t RECIPROCAL_LOW = 0x725dd1d243aba0e8ULL;
+
+        char buf[UINT64_DIGITS];
+        uint64_t high, tmp;
+        uint64_t low = umul128(RECIPROCAL_HIGH, value, high);
+        umul128(RECIPROCAL_LOW, value, tmp);
+        high += __builtin_add_overflow(low, tmp + 1, &low);
+        for (int i = 0; i < UINT64_DIGITS; i += DIGITS_PER_PAIR) {
+            memcpy(buf + i, decimal_lut[high].data(), DIGITS_PER_PAIR);
+            low = umul128(PAIR_BASE, low, high);
+        }
+
+        const int digits = decimal_digits(value);
+        memcpy(output_ptr, buf + UINT64_DIGITS - digits, digits);
+        output_ptr += digits;
     }
 #endif
 
     template<typename T>
     inline void write(T x) {
+        static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                      sizeof(T) <= sizeof(uint64_t));
+        if (output_buffer + MAXSIZE - output_ptr < OUTPUT_RESERVE) flush();
+
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
-        if (output_buffer + MAXSIZE - ptr < 24) flush();
         if constexpr (std::is_signed_v<T>) {
             if (x < 0) {
-                *ptr++ = '-';
-                value = static_cast<std::make_unsigned_t<T>>(std::make_unsigned_t<T>{0} - value);
+                *output_ptr++ = '-';
+                value = static_cast<std::make_unsigned_t<T>>(-value);
             }
         }
-        if constexpr (sizeof(T) == 4) {
-            char buf[10];
-            uint64_t n = 1441151881ULL * value;
-            int shift = 57;
-            uint64_t mask = ~0ULL >> 7;
-            for (int i = 0; i < 5; ++i) {
-                memcpy(buf + i * 2, decimal_lut[n >> shift].data(), 2);
-                n = (n & mask) * 25;
-                shift -= 2;
-                mask >>= 2;
-            }
-            int digits = decimal_digits(value);
-            memcpy(ptr, buf + 10 - digits, digits);
-            ptr += digits;
+
+        if constexpr (sizeof(T) == sizeof(uint32_t)) {
+            write_uint32(value);
 #if defined(__SIZEOF_INT128__)
-        } else if constexpr (sizeof(T) == 8) {
-            char buf[20];
-            uint64_t high, tmp;
-            uint64_t low = umul128(18, value, high);
-            umul128(0x725dd1d243aba0e8ULL, value, tmp);
-            high += __builtin_add_overflow(low, tmp + 1, &low);
-            for (int i = 0; i < 10; ++i) {
-                memcpy(buf + i * 2, decimal_lut[high].data(), 2);
-                low = umul128(100, low, high);
-            }
-            int digits = decimal_digits(value);
-            memcpy(ptr, buf + 20 - digits, digits);
-            ptr += digits;
+        } else if constexpr (sizeof(T) == sizeof(uint64_t)) {
+            write_uint64(value);
 #endif
         } else {
-            auto result = std::to_chars(ptr, output_buffer + MAXSIZE, value);
+            const auto result = std::to_chars(output_ptr, output_buffer + MAXSIZE, value);
             if (result.ec != std::errc{}) std::abort();
-            ptr = result.ptr;
+            output_ptr = result.ptr;
         }
     }
 
