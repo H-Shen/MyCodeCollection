@@ -7,6 +7,7 @@
 #include <iostream>
 #include <optional>
 #include <random>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -414,7 +415,13 @@ private:
 
 // ======================= Tests =======================
 // Unlike assert(), these checks run in release builds as well.
-#define MPQ_CHECK(expr) do { if (!(expr)) throw std::runtime_error("Test failed: " #expr); } while (false)
+static void check(bool condition,
+                  std::source_location loc = std::source_location::current()) {
+    if (!condition) {
+        throw std::runtime_error(std::string("Test failed at ") + loc.file_name() +
+                                 ":" + std::to_string(loc.line()));
+    }
+}
 int main() {
     std::cout << "=== MPQ Hash Table Tests (Refactored) ===\n\n";
     
@@ -422,17 +429,17 @@ int main() {
     {
         std::cout << "[Test 1] Basic operations...\n";
         MPQ::HashTable<int> table;
-        MPQ_CHECK(table.size() == 0);
-        MPQ_CHECK(table.capacity() >= 8);
+        check(table.size() == 0);
+        check(table.capacity() >= 8);
 
-        MPQ_CHECK(table.put("orc",   10));
-        MPQ_CHECK(table.put("elf",   20));
-        MPQ_CHECK(table.put("human", 30));
-        MPQ_CHECK(table.put("orc",   40));  // overwrite
+        check(table.put("orc",   10));
+        check(table.put("elf",   20));
+        check(table.put("human", 30));
+        check(table.put("orc",   40));  // overwrite
 
         auto o = table.get("orc");
-        MPQ_CHECK(o && *o == 40);
-        MPQ_CHECK(!table.get("dwarf"));
+        check(o && *o == 40);
+        check(!table.get("dwarf"));
 
         std::cout << "  ✓ Insert, update, and lookup work correctly\n";
     }
@@ -443,11 +450,11 @@ int main() {
         MPQ::HashTable<int> table;
         
         for (int i = 0; i < 100; ++i) {
-            MPQ_CHECK(table.put("key" + std::to_string(i), i));
+            check(table.put("key" + std::to_string(i), i));
         }
         
-        MPQ_CHECK(table.size() == 100);
-        MPQ_CHECK(table.load_factor() < MPQ::MAX_LOAD_FACTOR);
+        check(table.size() == 100);
+        check(table.load_factor() < MPQ::MAX_LOAD_FACTOR);
         
         std::cout << "  ✓ Inserted 100 entries\n";
         std::cout << "  ✓ Final load factor: " << table.load_factor() << "\n";
@@ -464,8 +471,8 @@ int main() {
         
         // All should map to same key
         auto v = table.get("HeLLo");
-        MPQ_CHECK(v && *v == 3);
-        MPQ_CHECK(table.size() == 1);  // Only one entry
+        check(v && *v == 3);
+        check(table.size() == 1);  // Only one entry
         
         std::cout << "  ✓ Case-insensitive hashing works\n";
     }
@@ -476,17 +483,17 @@ int main() {
         MPQ::HashTable<int> table;
         
         // Empty string
-        MPQ_CHECK(table.put("", 0));
-        MPQ_CHECK(table.get("") == 0);
+        check(table.put("", 0));
+        check(table.get("") == 0);
         
         // Very long string
         std::string long_key(1000, 'x');
-        MPQ_CHECK(table.put(long_key, 999));
-        MPQ_CHECK(table.get(long_key) == 999);
+        check(table.put(long_key, 999));
+        check(table.get(long_key) == 999);
         
         // Same character repeated
-        MPQ_CHECK(table.put("aaaaaaa", 7));
-        MPQ_CHECK(table.get("aaaaaaa") == 7);
+        check(table.put("aaaaaaa", 7));
+        check(table.get("aaaaaaa") == 7);
         
         std::cout << "  ✓ Empty, long, and repetitive keys work\n";
     }
@@ -589,27 +596,27 @@ int main() {
         // Test const get_ref
         const auto& const_table = table;
         const LargeObject* ptr1 = const_table.get_ref("obj1");
-        MPQ_CHECK(ptr1 != nullptr);
-        MPQ_CHECK(ptr1->data.size() == 1000);
-        MPQ_CHECK(ptr1->description == "First object");
+        check(ptr1 != nullptr);
+        check(ptr1->data.size() == 1000);
+        check(ptr1->description == "First object");
         
         // Test nullptr for non-existent key
         const LargeObject* ptr_none = const_table.get_ref("nonexistent");
-        MPQ_CHECK(ptr_none == nullptr);
+        check(ptr_none == nullptr);
         
         // Test mutable get_ref
         LargeObject* ptr2 = table.get_ref("obj2");
-        MPQ_CHECK(ptr2 != nullptr);
+        check(ptr2 != nullptr);
         ptr2->description = "Modified";
         
         // Verify modification persisted
         const LargeObject* ptr2_check = const_table.get_ref("obj2");
-        MPQ_CHECK(ptr2_check->description == "Modified");
+        check(ptr2_check->description == "Modified");
         
         // Test that get() still works (but copies)
         auto copied = table.get("obj1");
-        MPQ_CHECK(copied.has_value());
-        MPQ_CHECK(copied->data.size() == 1000);
+        check(copied.has_value());
+        check(copied->data.size() == 1000);
         
         std::cout << "  ✓ get_ref() avoids copying large objects\n";
         std::cout << "  ✓ Mutable get_ref() allows in-place modification\n";
@@ -632,8 +639,8 @@ int main() {
             ++count;
         });
         
-        MPQ_CHECK(count == 10);
-        MPQ_CHECK(sum == 450);  // 0+10+20+...+90
+        check(count == 10);
+        check(sum == 450);  // 0+10+20+...+90
         
         std::cout << "  ✓ Iterated over all " << count << " entries\n";
     }
@@ -674,41 +681,41 @@ int main() {
         bool rejected = false;
         try { MPQ::HashTable<int> invalid(0); }
         catch (const std::invalid_argument&) { rejected = true; }
-        MPQ_CHECK(rejected);
+        check(rejected);
 
         MPQ::HashTable<ThrowingValue> table;
         ThrowingValue bad(99);
         bad.fail_move = true;
-        MPQ_CHECK(throws([&] { table.put("bad", bad); }));
-        MPQ_CHECK(table.size() == 0 && !table.get_ref("bad"));
+        check(throws([&] { table.put("bad", bad); }));
+        check(table.size() == 0 && !table.get_ref("bad"));
         for (int i = 0; i < 5; ++i) {
-            MPQ_CHECK(table.put("key" + std::to_string(i), ThrowingValue(i)));
+            check(table.put("key" + std::to_string(i), ThrowingValue(i)));
         }
         table.get_ref("key2")->fail_copy = true;
-        MPQ_CHECK(throws([&] { (void)table.get("key2"); }));
-        MPQ_CHECK(throws([&] { table.put("new", ThrowingValue(5)); }));
-        MPQ_CHECK(table.capacity() == 8 && table.size() == 5);
+        check(throws([&] { (void)table.get("key2"); }));
+        check(throws([&] { table.put("new", ThrowingValue(5)); }));
+        check(table.capacity() == 8 && table.size() == 5);
         for (int i = 0; i < 5; ++i) {
             const auto* p = table.get_ref("key" + std::to_string(i));
-            MPQ_CHECK(p && p->value == i);
+            check(p && p->value == i);
         }
         table.get_ref("key2")->fail_copy = false;
-        MPQ_CHECK(table.put("new", ThrowingValue(5)));
-        MPQ_CHECK(table.capacity() == 16 && table.size() == 6);
-        MPQ_CHECK(table.get("new")->value == 5);
+        check(table.put("new", ThrowingValue(5)));
+        check(table.capacity() == 16 && table.size() == 6);
+        check(table.get("new")->value == 5);
 
         // A key view into the table must survive a rehash triggered by put().
         MPQ::HashTable<int> alias_table;
         for (int i = 0; i < 5; ++i) {
-            MPQ_CHECK(alias_table.put("key" + std::to_string(i), i));
+            check(alias_table.put("key" + std::to_string(i), i));
         }
         std::string_view key_view;
         alias_table.for_each([&](const std::string& key, int value) {
             if (value == 2) key_view = key;
         });
-        MPQ_CHECK(!key_view.empty());
-        MPQ_CHECK(alias_table.put(key_view, 42));
-        MPQ_CHECK(alias_table.size() == 5 && alias_table.get("key2") == 42);
+        check(!key_view.empty());
+        check(alias_table.put(key_view, 42));
+        check(alias_table.size() == 5 && alias_table.get("key2") == 42);
         std::cout << "  ✓ Exception and aliasing regression tests passed\n";
     }
 
