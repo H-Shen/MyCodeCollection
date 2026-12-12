@@ -39,7 +39,6 @@ namespace IO {
             n |= c == '-';
             c = getchar_unlocked();
         }
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = 0;
         while (isdigit(c)) {
             value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
@@ -76,7 +75,6 @@ namespace IO {
 
     template<typename T>
     inline void write(T x) {
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
         if constexpr (std::is_signed_v<T>) {
             if (x < 0) {
@@ -112,7 +110,6 @@ namespace Temp {
             n |= c == '-';
             c = getchar();
         }
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = 0;
         while (isdigit(c)) {
             value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
@@ -150,7 +147,6 @@ namespace Temp {
 
     template<typename T>
     inline void write(T x) {
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
         if constexpr (std::is_signed_v<T>) {
             if (x < 0) {
@@ -200,7 +196,6 @@ namespace FastIO {
             n |= c == '-';
             c = getchar();
         }
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = 0;
         while (isdigit(c)) {
             value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
@@ -247,7 +242,6 @@ namespace FastIO {
 
     template<typename T>
     inline void write(T x) {
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
         if constexpr (std::is_signed_v<T>) {
             if (x < 0) {
@@ -330,7 +324,6 @@ namespace FasterIO {
             n |= c == '-';
             c = getchar();
         }
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = 0;
         while (isdigit(c)) {
             value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
@@ -381,7 +374,6 @@ namespace FasterIO {
 
     template<typename T>
     inline void write(T x) {
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
         if constexpr (std::is_signed_v<T>) {
             if (x < 0) {
@@ -521,7 +513,6 @@ namespace FastestIO {
         }
         unsigned c = *ptr0;
         if ((c ^ '0') > 9) return false;
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = 0;
         // The sentinel makes the inner digit loop independent of the buffer end.
         do {
@@ -615,7 +606,6 @@ namespace FastestIO {
 
     template<typename T>
     inline void write(T x) {
-        using std::make_unsigned_t<T> = std::make_unsigned_t<T>;
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
         if (output_buffer + MAXSIZE - ptr < 24) flush();
         if constexpr (std::is_signed_v<T>) {
