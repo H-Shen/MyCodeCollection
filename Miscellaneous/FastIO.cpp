@@ -8,7 +8,8 @@
 // See FastIOTest.sh for benchmarks.
 
 /**
- * Independent integer I/O namespaces: IO/FastIO/FasterIO.
+ * Independent integer I/O namespaces: IO/FastIO.
+ * FasterIO supports mixed types using one pair of buffers.
  * DoubleIO and StringIO handle double and string input/output.
  * Input integers must be in range.
  */
@@ -344,47 +345,38 @@ namespace FasterIO {
         return (c ^ '0') < DECIMAL_BASE;
     }
 
-    template<typename T>
-    inline
-    bool can_read(T &t) {
-        static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool> &&
-                      sizeof(T) <= sizeof(uint64_t));
-
-        // Input must contain whitespace-separated, representable integers.
+    inline static
+    bool skip_space() {
         do {
             if (!fetch()) return false;
             while (input_ptr != input_end && *input_ptr <= ' ') ++input_ptr;
         } while (input_ptr == input_end);
+        return true;
+    }
 
+    template<typename T, typename U>
+    inline static
+    bool read_integer(T &t, U value) {
+        // Input integers must be representable in T.
+        if (!skip_space()) return false;
         const bool negative = *input_ptr == '-';
         if (negative || *input_ptr == '+') {
             ++input_ptr;
             if (!fetch()) return false;
         }
-
         unsigned c = *input_ptr;
         if (!is_digit(c)) return false;
-        std::make_unsigned_t<T> value = 0;
-
-        // The sentinel ends each digit scan without a per-byte bounds check.
-        // A token may continue in the next chunk.
         do {
             auto *p = input_ptr;
             do {
-                value = static_cast<std::make_unsigned_t<T>>(
-                    value * DECIMAL_BASE + (c & DIGIT_MASK));
+                value = static_cast<U>(value * DECIMAL_BASE + (c & DIGIT_MASK));
             } while (is_digit(c = *++p));
             input_ptr = p;
         } while (input_ptr == input_end && fetch() && is_digit(c = *input_ptr));
+        if (input_ptr != input_end && *input_ptr > ' ') return false;
 
-        if (input_ptr != input_end) {
-            if (*input_ptr > ' ') return false;
-            ++input_ptr;
-        }
-
-        if constexpr (std::is_signed_v<T>) {
-            constexpr auto min_magnitude = static_cast<std::make_unsigned_t<T>>(
-                std::numeric_limits<T>::max()) + std::make_unsigned_t<T>{1};
+        if constexpr (std::numeric_limits<T>::is_signed) {
+            constexpr U min_magnitude = static_cast<U>(std::numeric_limits<T>::max()) + U{1};
             if (negative && value == min_magnitude)
                 t = std::numeric_limits<T>::min();
             else
@@ -392,6 +384,153 @@ namespace FasterIO {
         } else {
             t = negative ? static_cast<T>(-value) : static_cast<T>(value);
         }
+        return true;
+    }
+
+    template<typename T>
+        requires (std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                  !std::is_same_v<T, char> && sizeof(T) <= sizeof(uint64_t))
+    inline
+    bool can_read(T &t) {
+        return read_integer(t, std::make_unsigned_t<T>{0});
+    }
+
+#if defined(__SIZEOF_INT128__)
+    inline bool can_read(__int128_t &x) { return read_integer(x, __uint128_t{0}); }
+    inline bool can_read(__uint128_t &x) { return read_integer(x, __uint128_t{0}); }
+#endif
+
+    inline
+    bool can_read(char &x) {
+        if (!skip_space()) return false;
+        x = static_cast<char>(*input_ptr++);
+        return true;
+    }
+
+    inline
+    bool can_read(bool &x) {
+        if (!skip_space()) return false;
+        const unsigned c = *input_ptr;
+        if (c != '0' && c != '1') return false;
+        ++input_ptr;
+        if (fetch() && *input_ptr > ' ') return false;
+        x = c == '1';
+        return true;
+    }
+
+    // Bounded SIMD/SWAR scans, including the scalar tail.
+    inline static
+    const unsigned char *scan(const unsigned char *first, const unsigned char *last) {
+#if defined(__SSE2__)
+        constexpr int SIMD_BYTES = 16;
+        const __m128i space = _mm_set1_epi8(' ');
+        while (last - first >= SIMD_BYTES) {
+            __m128i x;
+            memcpy(&x, first, SIMD_BYTES);
+            const unsigned mask = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(x, space), space));
+            if (mask) return first + __builtin_ctz(mask);
+            first += SIMD_BYTES;
+        }
+#endif
+        if constexpr (std::endian::native == std::endian::little) {
+            constexpr uint64_t ONE_BYTES = 0x0101010101010101ULL;
+            constexpr uint64_t HIGH_BITS = ONE_BYTES << 7;
+            while (last - first >= static_cast<ptrdiff_t>(sizeof(uint64_t))) {
+                uint64_t x;
+                memcpy(&x, first, sizeof(x));
+                const uint64_t mask = (x - ONE_BYTES * (' ' + 1)) & ~x & HIGH_BITS;
+                if (mask) return first + __builtin_ctzll(mask) / CHAR_BIT;
+                first += sizeof(x);
+            }
+        }
+        while (first != last && *first > ' ') ++first;
+        return first;
+    }
+
+    inline static
+    std::string_view take_chunk() {
+        const unsigned char *first = input_ptr;
+        input_ptr = const_cast<unsigned char *>(scan(first, input_end));
+        return {reinterpret_cast<const char *>(first), static_cast<size_t>(input_ptr - first)};
+    }
+
+    inline
+    bool can_read(std::string &s) {
+        if (!skip_space()) return false;
+        s.assign(take_chunk());
+        while (input_ptr == input_end && fetch()) s.append(take_chunk());
+        return true;
+    }
+
+    // Borrowed token: valid only until the next input operation.
+    // Tokens spanning refills are stored in reusable owned storage.
+    inline
+    bool can_read(std::string_view &s) {
+        if (!skip_space()) return false;
+        s = take_chunk();
+        if (input_ptr != input_end || mapped_buffer) return true;
+        static std::string storage;
+        storage.assign(s);
+        while (input_ptr == input_end && fetch()) storage.append(take_chunk());
+        s = storage;
+        return true;
+    }
+
+    template<size_t N>
+    inline
+    bool can_read(char (&s)[N]) {
+        std::string_view token;
+        if (!can_read(token) || token.size() >= N) return false;
+        memcpy(s, token.data(), token.size());
+        s[token.size()] = '\0';
+        return true;
+    }
+
+    template<typename T>
+        requires (std::is_same_v<T, double> || std::is_same_v<T, long double>)
+    inline
+    bool can_read(T &x) {
+        std::string_view token;
+        if (!can_read(token)) return false;
+        if (token.front() == '+') {
+            token.remove_prefix(1);
+            if (token.empty() || token.front() == '+' || token.front() == '-') return false;
+        }
+        const auto result = std::from_chars(token.data(), token.data() + token.size(), x);
+        return result.ec == std::errc{} && result.ptr == token.data() + token.size();
+    }
+
+    template<size_t N>
+    inline
+    bool can_read(std::bitset<N> &x) {
+        if (!skip_space()) return false;
+        // Read at most N binary digits, like formatted bitset extraction.
+        // Use public bitset operations; do not assume a library-specific layout.
+        std::string bits;
+        while (bits.size() < N && fetch()) {
+            const unsigned char *first = input_ptr;
+            const size_t limit = std::min(N - bits.size(), static_cast<size_t>(input_end - input_ptr));
+            const unsigned char *last = first + limit;
+            while (input_ptr != last && (*input_ptr == '0' || *input_ptr == '1')) ++input_ptr;
+            bits.append(reinterpret_cast<const char *>(first), static_cast<size_t>(input_ptr - first));
+            if (input_ptr != last) break;
+        }
+        if (bits.empty()) return false;
+        x = std::bitset<N>(bits);
+        return true;
+    }
+
+    inline
+    bool getline(std::string &s) {
+        if (!fetch()) return false;
+        s.clear();
+        do {
+            const auto *newline = static_cast<const unsigned char *>(memchr(input_ptr, '\n', input_end - input_ptr));
+            const auto *end = newline ? newline : input_end;
+            s.append(reinterpret_cast<const char *>(input_ptr), static_cast<size_t>(end - input_ptr));
+            input_ptr = newline ? const_cast<unsigned char *>(newline) + 1 : input_end;
+            if (newline) return true;
+        } while (fetch());
         return true;
     }
 
@@ -530,9 +669,9 @@ namespace FasterIO {
 #endif
 
     template<typename T>
+        requires (std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                  !std::is_same_v<T, char> && sizeof(T) <= sizeof(uint64_t))
     inline void write(T x) {
-        static_assert(std::is_integral_v<T> && !std::is_same_v<T, bool> &&
-                      sizeof(T) <= sizeof(uint64_t));
         if (output_buffer + MAXSIZE - output_ptr < OUTPUT_RESERVE) flush();
 
         std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
@@ -556,9 +695,77 @@ namespace FasterIO {
         }
     }
 
+    inline void write(char x) { putchar(x); }
+    inline void write(bool x) { putchar(x ? '1' : '0'); }
+
+    inline
+    void write(std::string_view s) {
+        while (!s.empty()) {
+            if (output_ptr == output_buffer + MAXSIZE) flush();
+            const size_t n = std::min(s.size(), static_cast<size_t>(output_buffer + MAXSIZE - output_ptr));
+            memcpy(output_ptr, s.data(), n);
+            output_ptr += n;
+            s.remove_prefix(n);
+        }
+    }
+
+    inline void write(const char *s) { write(std::string_view(s)); }
+
+#if defined(__SIZEOF_INT128__)
+    inline
+    void write(__uint128_t x) {
+        constexpr size_t DIGITS = std::numeric_limits<__uint128_t>::digits10 + 1;
+        char buf[DIGITS];
+        char *p = buf + DIGITS;
+        do {
+            *--p = static_cast<char>('0' + x % DECIMAL_BASE);
+            x /= DECIMAL_BASE;
+        } while (x);
+        write(std::string_view(p, buf + DIGITS - p));
+    }
+
+    inline
+    void write(__int128_t x) {
+        __uint128_t value = static_cast<__uint128_t>(x);
+        if (x < 0) {
+            putchar('-');
+            value = __uint128_t{0} - value;
+        }
+        write(value);
+    }
+#endif
+
     template<typename T>
-    inline void writeln(T x) {
+        requires (std::is_same_v<T, double> || std::is_same_v<T, long double>)
+    inline
+    void write(T x, int precision = -1) {
+        if (precision < -1 || (precision >= 0 && static_cast<size_t>(precision) >= MAXSIZE)) std::abort();
+        const auto convert = [&] {
+            if (precision == -1) return std::to_chars(output_ptr, output_buffer + MAXSIZE, x);
+            return std::to_chars(output_ptr, output_buffer + MAXSIZE, x, std::chars_format::fixed, precision);
+        };
+        auto result = convert();
+        if (result.ec == std::errc::value_too_large) {
+            flush();
+            result = convert();
+        }
+        if (result.ec != std::errc{}) std::abort();
+        output_ptr = result.ptr;
+    }
+
+    template<size_t N>
+    inline void write(const std::bitset<N> &x) { write(x.to_string()); }
+
+    template<typename T>
+    inline void writeln(const T &x) {
         write(x);
+        putchar('\n');
+    }
+
+    template<typename T>
+        requires (std::is_same_v<T, double> || std::is_same_v<T, long double>)
+    inline void writeln(T x, int precision) {
+        write(x, precision);
         putchar('\n');
     }
 }
@@ -997,10 +1204,66 @@ static int benchmark_string(const std::string &name, size_t count, const std::st
     return 2;
 }
 
+static uint64_t mixed_checksum(uint64_t checksum, int64_t i, double d, char c,
+                               bool b, std::string_view s, const std::bitset<64> &bits) {
+    checksum = checksum * 0x9e3779b185ebca87ULL + static_cast<uint64_t>(i);
+    checksum = checksum * 0x9e3779b185ebca87ULL + std::bit_cast<uint64_t>(d);
+    checksum = checksum * 0x9e3779b185ebca87ULL + static_cast<unsigned char>(c) + b;
+    for (unsigned char ch : s) checksum = checksum * 131 + ch;
+    return checksum * 0x9e3779b185ebca87ULL + bits.to_ullong();
+}
+
+static int benchmark_mixed(const std::string &name, size_t count) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    uint64_t checksum = 0;
+    if (name == "generate" || name == "FasterIO-out" || name == "cout-fast") {
+        std::mt19937_64 rng(42);
+        std::uniform_int_distribution<int64_t> dist(INT64_MIN, INT64_MAX);
+        std::cout << std::fixed << std::setprecision(10);
+        for (size_t j = 0; j < count; ++j) {
+            const int64_t i = dist(rng);
+            const double d = std::ldexp(static_cast<double>(rng() % 1000000), -10);
+            const char c = static_cast<char>('A' + rng() % 26);
+            const bool b = rng() % 2;
+            const std::string s = "token" + std::to_string(rng() % 1000);
+            const std::bitset<64> bits(rng());
+            if (name == "FasterIO-out") {
+                FasterIO::write(i); FasterIO::write(' ');
+                FasterIO::write(d, 10); FasterIO::write(' ');
+                FasterIO::write(c); FasterIO::write(' ');
+                FasterIO::write(b); FasterIO::write(' ');
+                FasterIO::write(s); FasterIO::write(' ');
+                FasterIO::writeln(bits);
+            } else {
+                std::cout << i << ' ' << d << ' ' << c << ' ' << b << ' ' << s << ' ' << bits << '\n';
+            }
+            if (name == "generate") checksum = mixed_checksum(checksum, i, d, c, b, s, bits);
+        }
+        if (name == "FasterIO-out") FasterIO::flush();
+        else std::cout.flush();
+        if (name == "generate") std::cerr << checksum << '\n';
+        return 0;
+    }
+    if (name == "FasterIO" || name == "cin-fast") {
+        const bool custom = name == "FasterIO";
+        if (custom) FasterIO::init();
+        int64_t i; double d; char c; bool b; std::string s; std::bitset<64> bits;
+        for (size_t j = 0; j < count; ++j) {
+            if (custom ? !FasterIO::can_read(i, d, c, b, s, bits) : !(std::cin >> i >> d >> c >> b >> s >> bits)) return 1;
+            checksum = mixed_checksum(checksum, i, d, c, b, s, bits);
+        }
+        std::cout << checksum << '\n';
+        return 0;
+    }
+    return 2;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     const size_t count = std::stoull(argv[3]);
     const std::string type = argv[2];
+    if (type == "mixed") return benchmark_mixed(argv[1], count);
     if (type == "int32") return run_benchmark<int32_t>(argv[1], count);
     if (type == "int64") return run_benchmark<int64_t>(argv[1], count);
     if (type == "double-fixed") return benchmark_double(argv[1], count, false);
