@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <ranges>
 #include <set>
 #include <utility>
@@ -49,12 +50,35 @@ class ChthollyTree {
     }
 
     /*
+     * Merge equal-valued segments across an existing boundary.
+     */
+    void merge_at_(int pos) {
+        if (pos <= 0 || pos >= n_) return;
+        auto right = s_.lower_bound(Node{pos, 0, 0LL});
+        if (right == s_.end() || right->l != pos) return;
+        auto left = std::prev(right);
+        if (left->v != right->v) return;
+
+        const Node merged{left->l, right->r, left->v};
+        s_.erase(left);
+        s_.erase(right);
+        s_.insert(merged);
+    }
+
+    /*
      * Normalize x into [0, mod).
      */
     static ll norm_mod_(ll x, ll mod) {
         x %= mod;
         if (x < 0) x += mod;
         return x;
+    }
+
+    /*
+     * Modular addition of normalized residues without signed overflow.
+     */
+    static ll addmod_(ll a, ll b, ll mod) {
+        return a >= mod - b ? a - (mod - b) : a + b;
     }
 
     /*
@@ -70,12 +94,10 @@ class ChthollyTree {
         ll res = 0;
         while (b > 0) {
             if (b & 1LL) {
-                res += a;
-                if (res >= mod) res -= mod;
+                res = addmod_(res, a, mod);
             }
             // a = (2*a) % mod without signed overflow
-            if (a >= mod - a) a = a - (mod - a);
-            else a = a + a;
+            a = addmod_(a, a, mod);
             b >>= 1LL;
         }
         return res;
@@ -100,25 +122,34 @@ class ChthollyTree {
 public:
     ChthollyTree() = default;
 
+    // Range operations require 0 <= l <= r < n_.
+
     /*
      * Build from a 0-indexed array a[0..n-1].
-     * Each position becomes a singleton segment [i, i].
+     * Consecutive equal values form one segment.
+     * Requirement: a.size() is representable as int.
      */
     void build(const std::vector<ll>& a) {
         n_ = static_cast<int>(a.size());
         s_.clear();
-        for (int i = 0; i < n_; ++i) {
-            s_.insert(Node{i, i, a[static_cast<size_t>(i)]});
+        for (int i = 0; i < n_;) {
+            int j = i + 1;
+            while (j < n_ && a[static_cast<size_t>(j)] == a[static_cast<size_t>(i)]) ++j;
+            s_.insert(Node{i, j - 1, a[static_cast<size_t>(i)]});
+            i = j;
         }
     }
 
     /*
      * Add x to all values in [l, r] (0-indexed, inclusive).
+     * Requirement: all resulting values are representable as ll.
      */
     void add(int l, int r, ll x) {
         const auto itr = split_(r + 1);
         const auto itl = split_(l);
         for (auto it = itl; it != itr; ++it) it->v += x;
+        merge_at_(l);
+        merge_at_(r + 1);
     }
 
     /*
@@ -129,6 +160,8 @@ public:
         auto itl = split_(l);
         s_.erase(itl, itr);
         s_.insert(Node{l, r, x});
+        merge_at_(l);
+        merge_at_(r + 1);
     }
 
     /*
@@ -136,14 +169,15 @@ public:
      * Returns -1 if k is invalid.
      */
     ll kth(int l, int r, int k) {
-        const auto itr = split_(r + 1);
-        const auto itl = split_(l);
+        if (k <= 0 || k > r - l + 1) return -1LL;
+        const auto itl = std::prev(s_.upper_bound(Node{l, 0, 0LL}));
 
         std::vector<std::pair<ll, int>> vec;
         vec.reserve(64);
 
-        for (auto it = itl; it != itr; ++it) {
-            vec.emplace_back(it->v, it->r - it->l + 1);
+        for (auto it = itl; it != s_.end() && it->l <= r; ++it) {
+            const int len = std::min(r, it->r) - std::max(l, it->l) + 1;
+            vec.emplace_back(it->v, len);
         }
 
         std::ranges::sort(vec);  // sort by (value, count)
@@ -160,14 +194,13 @@ public:
      * Requirement: y > 0, x >= 0.
      */
     ll powsum(int l, int r, ll x, ll y) {
-        const auto itr = split_(r + 1);
-        const auto itl = split_(l);
+        const auto itl = std::prev(s_.upper_bound(Node{l, 0, 0LL}));
 
         ll ans = 0;
-        for (auto it = itl; it != itr; ++it) {
-            const ll len = static_cast<ll>(it->r - it->l + 1) % y;
+        for (auto it = itl; it != s_.end() && it->l <= r; ++it) {
+            const ll len = static_cast<ll>(std::min(r, it->r) - std::max(l, it->l) + 1) % y;
             const ll pw = qpow_(it->v, x, y);
-            ans = (ans + mulmod_(len, pw, y)) % y;
+            ans = addmod_(ans, mulmod_(len, pw, y), y);
         }
         return ans;
     }
