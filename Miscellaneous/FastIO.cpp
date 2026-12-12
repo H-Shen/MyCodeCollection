@@ -742,9 +742,13 @@ namespace DoubleIO {
     inline static
     bool fetch() {
         if (input_ptr != input_end) return true;
+        ssize_t n;
+        do {
+            n = ::read(STDIN_FILENO, input_buffer, MAXSIZE);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) std::abort();
         input_ptr = input_buffer;
-        input_end = input_buffer + fread(input_buffer, 1, MAXSIZE, stdin);
-        if (ferror(stdin)) std::abort();
+        input_end = input_buffer + n;
         return input_ptr != input_end;
     }
 
