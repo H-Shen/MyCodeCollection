@@ -163,12 +163,22 @@ namespace FastIO {
         read(args...);
     }
 
+    // Execute this function after using write() on all numbers for output.
+    inline
+    void flush() {
+        char *p = output_buffer;
+        while (p != ptr) {
+            ssize_t n = ::write(STDOUT_FILENO, p, ptr - p);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) std::abort();
+            p += n;
+        }
+        ptr = output_buffer;
+    }
+
     inline static
     void putchar(const char &ch) {
-        if (ptr - output_buffer == MAXSIZE) {
-            if (fwrite(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
-            ptr = output_buffer;
-        }
+        if (ptr - output_buffer == MAXSIZE) flush();
         *ptr++ = ch;
     }
 
@@ -189,14 +199,6 @@ namespace FastIO {
     inline static void writeln(T x) {
         write(x);
         putchar('\n');
-    }
-
-    // Execute this function after using write() on all numbers for output.
-    inline
-    void flush() {
-        if (fwrite(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
-        ptr = output_buffer;
-        if (fflush(stdout) != 0) std::abort();
     }
 }
 
@@ -602,10 +604,14 @@ namespace DoubleIO {
 
     inline
     void flush() {
-        const size_t size = static_cast<size_t>(output_ptr - output_buffer);
-        if (fwrite(output_buffer, 1, size, stdout) != size) std::abort();
+        char *p = output_buffer;
+        while (p != output_ptr) {
+            ssize_t n = ::write(STDOUT_FILENO, p, output_ptr - p);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) std::abort();
+            p += n;
+        }
         output_ptr = output_buffer;
-        if (fflush(stdout) != 0) std::abort();
     }
 
     inline static
