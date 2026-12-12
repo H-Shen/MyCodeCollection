@@ -1,6 +1,5 @@
 /**
- * An implementation of optimization on reading an integer
- * from stdin and writing an integer to stdout.
+ * Optimized integer and double input/output for Linux.
  * It has been tested in Linux csx.cs.ucalgary.ca (g++ -std=c++17 -Wall -O2).
  * Make sure to run the test before using it.
  */
@@ -9,8 +8,8 @@
 // See FastIOTest.sh for benchmarks.
 
 /**
- * All the code about reading and writing have been packed separately in
- * namespaces(IO/FastIO/FasterIO/FastestIO), independently usable.
+ * Independent integer I/O namespaces: IO/FastIO/FasterIO/FastestIO.
+ * DoubleIO handles double input and output.
  * Temp is a locked stdio benchmark baseline. Input integers must be in range.
  */
 
@@ -730,6 +729,113 @@ namespace FastestIO {
 }
 
 
+// Usage: DoubleIO::read(x); DoubleIO::writeln(x, 9); DoubleIO::flush();
+namespace DoubleIO {
+
+    static constexpr size_t MAXSIZE = 1024 * 1024;
+    static char input_buffer[MAXSIZE];
+    static char *input_ptr = input_buffer;
+    static char *input_end = input_buffer;
+    static char output_buffer[MAXSIZE];
+    static char *output_ptr = output_buffer;
+
+    inline static
+    bool fetch() {
+        if (input_ptr != input_end) return true;
+        input_ptr = input_buffer;
+        input_end = input_buffer + fread(input_buffer, 1, MAXSIZE, stdin);
+        if (ferror(stdin)) std::abort();
+        return input_ptr != input_end;
+    }
+
+    inline static
+    bool parse(const char *first, const char *last, double &x) {
+        if (first == last) return false;
+        // from_chars does not accept a leading plus sign.
+        if (*first == '+') {
+            ++first;
+            if (first == last || *first == '+' || *first == '-') return false;
+        }
+        const auto result = std::from_chars(first, last, x);
+        return result.ec == std::errc{} && result.ptr == last;
+    }
+
+    inline
+    bool can_read(double &x) {
+        do {
+            if (!fetch()) return false;
+            while (input_ptr != input_end && *input_ptr <= ' ') ++input_ptr;
+        } while (input_ptr == input_end);
+
+        const char *first = input_ptr;
+        while (input_ptr != input_end && *input_ptr > ' ') ++input_ptr;
+        if (input_ptr != input_end) return parse(first, input_ptr, x);
+
+        // Only tokens crossing a buffer boundary need a temporary string.
+        std::string token(first, static_cast<size_t>(input_ptr - first));
+        while (fetch()) {
+            first = input_ptr;
+            while (input_ptr != input_end && *input_ptr > ' ') ++input_ptr;
+            token.append(first, static_cast<size_t>(input_ptr - first));
+            if (input_ptr != input_end) break;
+        }
+        return parse(token.data(), token.data() + token.size(), x);
+    }
+
+    inline
+    void read(double &x) {
+        if (!can_read(x)) std::abort();
+    }
+
+    template<typename... Args>
+    inline
+    void read(double &x, Args &... args) {
+        read(x);
+        read(args...);
+    }
+
+    inline
+    void flush() {
+        const size_t size = static_cast<size_t>(output_ptr - output_buffer);
+        if (fwrite(output_buffer, 1, size, stdout) != size) std::abort();
+        output_ptr = output_buffer;
+        if (fflush(stdout) != 0) std::abort();
+    }
+
+    inline static
+    void putchar(char ch) {
+        if (output_ptr == output_buffer + MAXSIZE) flush();
+        *output_ptr++ = ch;
+    }
+
+    // Negative one selects shortest round-trip output; otherwise use fixed precision.
+    inline
+    void write(double x, int precision = -1) {
+        if (precision < -1 || (precision >= 0 &&
+            static_cast<size_t>(precision) >= MAXSIZE)) std::abort();
+
+        const auto convert = [&] {
+            if (precision == -1)
+                return std::to_chars(output_ptr, output_buffer + MAXSIZE, x);
+            return std::to_chars(output_ptr, output_buffer + MAXSIZE, x,
+                                 std::chars_format::fixed, precision);
+        };
+        auto result = convert();
+        if (result.ec == std::errc::value_too_large) {
+            flush();
+            result = convert();
+        }
+        if (result.ec != std::errc{}) std::abort();
+        output_ptr = result.ptr;
+    }
+
+    inline
+    void writeln(double x, int precision = -1) {
+        write(x, precision);
+        putchar('\n');
+    }
+}
+
 #ifdef FASTIO_BENCHMARK
 
 template<typename T, typename Reader>
@@ -776,12 +882,86 @@ int run_benchmark(const std::string &name, size_t count) {
     return 2;
 }
 
+static constexpr int DOUBLE_PRECISION = 9;
+
+static double double_value(std::mt19937_64 &rng, size_t i, bool scientific) {
+    if (i == 0) return 0.0;
+    if (i == 1) return -0.0;
+    if (scientific && i == 2) return std::numeric_limits<double>::max();
+    if (scientific && i == 3) return std::numeric_limits<double>::min();
+    if (scientific && i == 4) return std::numeric_limits<double>::denorm_min();
+    std::uniform_int_distribution<int32_t> mantissa(-1000000000, 1000000000);
+    double x = std::ldexp(static_cast<double>(mantissa(rng)), -10);
+    if (scientific) {
+        std::uniform_int_distribution<int> exponent(-1000, 990);
+        x = std::ldexp(x, exponent(rng));
+    }
+    return x;
+}
+
+static uint64_t double_checksum(uint64_t checksum, double x) {
+    uint64_t bits;
+    static_assert(sizeof(bits) == sizeof(x));
+    memcpy(&bits, &x, sizeof(bits));
+    return checksum * 0x9e3779b185ebca87ULL + bits;
+}
+
+static int benchmark_double(const std::string &name, size_t count, bool scientific) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+
+    if (name == "generate") {
+        std::mt19937_64 rng(42);
+        uint64_t checksum = 0;
+        if (scientific)
+            std::cout << std::scientific << std::setprecision(std::numeric_limits<double>::max_digits10);
+        else
+            std::cout << std::fixed << std::setprecision(10); // exact for multiples of 2^-10
+        for (size_t i = 0; i < count; ++i) {
+            const double x = double_value(rng, i, scientific);
+            std::cout << x << '\n';
+            checksum = double_checksum(checksum, x);
+        }
+        std::cerr << checksum << '\n';
+        return 0;
+    }
+
+    if (name == "DoubleIO" || name == "cin-fast") {
+        uint64_t checksum = 0;
+        const bool custom = name == "DoubleIO";
+        for (size_t i = 0; i < count; ++i) {
+            double x;
+            if (custom ? !DoubleIO::can_read(x) : !(std::cin >> x)) return 1;
+            checksum = double_checksum(checksum, x);
+        }
+        std::cout << checksum << '\n';
+        return 0;
+    }
+
+    if (name == "DoubleIO-out" || name == "cout-fast") {
+        std::mt19937_64 rng(42);
+        const bool custom = name == "DoubleIO-out";
+        if (!custom) std::cout << std::fixed << std::setprecision(DOUBLE_PRECISION);
+        for (size_t i = 0; i < count; ++i) {
+            const double x = double_value(rng, i, false);
+            if (custom) DoubleIO::writeln(x, DOUBLE_PRECISION);
+            else std::cout << x << '\n';
+        }
+        if (custom) DoubleIO::flush();
+        else std::cout.flush();
+        return 0;
+    }
+    return 2;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     const size_t count = std::stoull(argv[3]);
     const std::string type = argv[2];
     if (type == "int32") return run_benchmark<int32_t>(argv[1], count);
     if (type == "int64") return run_benchmark<int64_t>(argv[1], count);
+    if (type == "double-fixed") return benchmark_double(argv[1], count, false);
+    if (type == "double-scientific") return benchmark_double(argv[1], count, true);
     return 2;
 }
 
