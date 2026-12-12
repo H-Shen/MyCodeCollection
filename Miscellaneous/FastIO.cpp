@@ -8,10 +8,6 @@
 // Performance depends on the input source and workload.
 // See FastIOTest.sh for benchmarks.
 
-//Notice: getchar_unlocked()/putchar_unlocked() is compiler and OS specific and
-// Windows user can replace them with _getchar_nolock()/_putchar_nolock()
-// These two pairs of macros are not thread-safe.
-
 /**
  * All the code about reading and writing have been packed separately in
  * namespaces(IO/FastIO/FasterIO/FastestIO), independently usable.
