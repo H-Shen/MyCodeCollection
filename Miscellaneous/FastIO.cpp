@@ -8,7 +8,7 @@
 // See FastIOTest.sh for benchmarks.
 
 /**
- * Independent integer I/O namespaces: IO/FastIO/FasterIO/FastestIO.
+ * Independent integer I/O namespaces: NormalIO/IO/FastIO/FasterIO.
  * DoubleIO handles double input and output.
  * NormalIO is a locked stdio benchmark baseline. Input integers must be in range.
  */
@@ -173,7 +173,12 @@ namespace FastIO {
     int getchar() {
         if (ptr1 == ptr2) {
             ptr1 = input_buffer;
-            ptr2 = input_buffer + fread(input_buffer, 1, MAXSIZE, stdin);
+            ssize_t n;
+            do {
+                n = ::read(STDIN_FILENO, input_buffer, MAXSIZE);
+            } while (n < 0 && errno == EINTR);
+            if (n < 0) std::abort();
+            ptr2 = input_buffer + n;
             if (ptr1 == ptr2) {
                 return EOF;
             }
@@ -264,141 +269,6 @@ namespace FastIO {
 }
 
 // Usage: FasterIO::init(); ...; FasterIO::flush();
-// If freopen() is needed, call it before init(). Pipe input uses fread.
-namespace FasterIO {
-
-    static constexpr int MAXSIZE = 1024 * 1024;
-    static char *input_buffer = nullptr;
-    static char pipe_buffer[MAXSIZE];
-    static char *ptr0 = pipe_buffer;
-    static char *ptr1 = pipe_buffer;
-    static char output_buffer[MAXSIZE];
-    static char *ptr = output_buffer;
-    static size_t total_size = 0;
-
-    inline static
-    void init() {
-        if (input_buffer) munmap(input_buffer, total_size);
-        input_buffer = nullptr;
-        total_size = 0;
-        ptr0 = ptr1 = pipe_buffer;
-
-        struct stat sb;
-        int fd = fileno(stdin);
-        if (fd < 0 || fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-            sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >
-            static_cast<uintmax_t>(PTRDIFF_MAX) || lseek(fd, 0, SEEK_CUR) != 0) return;
-
-        void *mapped = mmap(nullptr, static_cast<size_t>(sb.st_size),
-                            PROT_READ, MAP_PRIVATE, fd, 0);
-        if (mapped == MAP_FAILED) return;
-        input_buffer = static_cast<char *>(mapped);
-        total_size = static_cast<size_t>(sb.st_size);
-        ptr0 = input_buffer;
-        ptr1 = input_buffer + total_size;
-    }
-
-    inline static
-    int getchar() {
-        if (ptr0 == ptr1) {
-            if (input_buffer) return EOF;
-            ptr0 = pipe_buffer;
-            ptr1 = pipe_buffer + fread(pipe_buffer, 1, MAXSIZE, stdin);
-            if (ptr0 == ptr1) return EOF;
-        }
-        return static_cast<unsigned char>(*ptr0++);
-    }
-
-    template<typename T>
-    inline static
-    bool can_read(T &t) {
-        int n = 0;
-        int c = getchar();
-        while (!isdigit(c)) {
-            if (c == EOF) return false;
-            n |= c == '-';
-            c = getchar();
-        }
-        std::make_unsigned_t<T> value = 0;
-        while (isdigit(c)) {
-            value = static_cast<std::make_unsigned_t<T>>(value * 10 + c - '0');
-            c = getchar();
-        }
-        if constexpr (std::is_signed_v<T>) {
-            if (n && value == static_cast<std::make_unsigned_t<T>>(std::numeric_limits<T>::max()) + std::make_unsigned_t<T>{1})
-                t = std::numeric_limits<T>::min();
-            else
-                t = n ? -static_cast<T>(value) : static_cast<T>(value);
-        } else {
-            t = n ? static_cast<T>(std::make_unsigned_t<T>{0} - value) : static_cast<T>(value);
-        }
-        return true;
-    }
-
-    template<typename T, typename... Args>
-    inline
-    bool can_read(T &t, Args &... args) {
-        return can_read(t) && can_read(args...);
-    }
-
-    template<typename T>
-    inline static
-    void read(T &t) {
-        if (!can_read(t)) std::abort();
-    }
-
-    template<typename T, typename... Args>
-    inline
-    void read(T &t, Args &... args) {
-        read(t);
-        read(args...);
-    }
-
-    inline static
-    void putchar(const char &ch) {
-        if (ptr - output_buffer == MAXSIZE) {
-#ifdef __linux__
-            if (fwrite_unlocked(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
-#else
-            if (fwrite(output_buffer, 1, MAXSIZE, stdout) != MAXSIZE) std::abort();
-#endif
-            ptr = output_buffer;
-        }
-        *ptr++ = ch;
-    }
-
-    template<typename T>
-    inline void write(T x) {
-        std::make_unsigned_t<T> value = static_cast<std::make_unsigned_t<T>>(x);
-        if constexpr (std::is_signed_v<T>) {
-            if (x < 0) {
-                value = static_cast<std::make_unsigned_t<T>>(std::make_unsigned_t<T>{0} - value);
-                putchar('-');
-            }
-        }
-        if (value > 9) write(value / 10);
-        putchar(value % 10 + '0');
-    }
-
-    template<typename T>
-    inline void writeln(T x) {
-        write(x);
-        putchar('\n');
-    }
-
-    inline
-    void flush() {
-#ifdef __linux__
-        if (fwrite_unlocked(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
-#else
-        if (fwrite(output_buffer, 1, ptr - output_buffer, stdout) != static_cast<size_t>(ptr - output_buffer)) std::abort();
-#endif
-        ptr = output_buffer;
-        if (fflush(stdout) != 0) std::abort();
-    }
-}
-
-// Usage: FastestIO::init(); ...; FastestIO::flush();
 // BlazingIO integer-only adaptation: sentinel scanning, 64 KiB read() refill,
 // and fixed-point decimal formatting. No cin/cout macros or external headers.
 // Source: https://github.com/purplesyringa/blazingio/tree/643a8f0e84fc82a3eeb0f4b9d2025c9e9c6aac77
@@ -425,7 +295,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
-namespace FastestIO {
+namespace FasterIO {
 
     static constexpr size_t INPUT_SIZE = 64 * 1024;
     static constexpr size_t MAXSIZE = 1024 * 1024;
@@ -878,10 +748,6 @@ int run_benchmark(const std::string &name, size_t count) {
     if (name == "FasterIO") {
         FasterIO::init();
         return benchmark<T>(count, [](T &x) { return FasterIO::can_read(x); });
-    }
-    if (name == "FastestIO") {
-        FastestIO::init();
-        return benchmark<T>(count, [](T &x) { return FastestIO::can_read(x); });
     }
     return 2;
 }
