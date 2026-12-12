@@ -1,4 +1,7 @@
 #include <array>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -168,7 +171,7 @@ class HashTable {
 public:
     explicit HashTable(BucketIndex buckets = INITIAL_BUCKETS)
       : _size(buckets), _buckets(buckets) {
-        assert(buckets > 0 && "Bucket count must be positive");
+        if (buckets == 0) throw std::invalid_argument("Bucket count must be positive");
     }
 
     /**
@@ -178,7 +181,13 @@ public:
     bool put(std::string_view key, T value) {
         // Rehash before insertion if we'd exceed load factor
         if (static_cast<double>(_elements + 1) > _size * MAX_LOAD_FACTOR) {
+            if (_size > _buckets.max_size() / 2) {
+                throw std::length_error("Hash table capacity overflow");
+            }
+            // The caller's view may refer to a key in the old table.
+            const std::string stable_key(key);
             rehash(_size * 2);
+            return insert_impl(stable_key, std::move(value));
         }
         return insert_impl(key, std::move(value));
     }
@@ -189,7 +198,7 @@ public:
      * 
      * Note: This copies the value. For large objects, prefer get_ref().
      */
-    [[nodiscard]] auto get(std::string_view key) const noexcept -> std::optional<T> {
+    [[nodiscard]] auto get(std::string_view key) const -> std::optional<T> {
         auto pos = find_pos(key);
         if (!pos) return std::nullopt;
         return _buckets[*pos].value;
@@ -266,11 +275,11 @@ private:
             
             // Case 1: Found empty slot
             if (node.is_empty()) {
-                node.occupied = true;
-                node.h_a      = ha;
-                node.h_b      = hb;
                 node.key      = std::string(key);
                 node.value    = std::move(value);
+                node.h_a      = ha;
+                node.h_b      = hb;
+                node.occupied = true;
                 ++_elements;
                 return true;
             }
@@ -366,29 +375,46 @@ private:
     void rehash(BucketIndex new_size) {
         assert(new_size > _size && "Rehash must grow the table");
         
-        // Save old buckets
-        auto old_buckets = std::move(_buckets);
-        
-        // Allocate new table
-        _size     = new_size;
-        _buckets  = std::vector<Node<T>>(new_size);
-        _elements = 0;
-        
-        // Reinsert all entries
-        for (auto& node : old_buckets) {
-            if (!node.is_empty()) {
-                // This should never fail since new table is larger
-                bool ok = insert_impl(node.key, std::move(node.value));
-                assert(ok && "Rehash insertion should never fail");
-                (void)ok;  // Suppress unused warning in release builds
+        // Prepare all keys and allocate storage before modifying any old value.
+        std::vector<Node<T>> new_buckets(new_size);
+        std::vector<BucketIndex> positions;
+        positions.reserve(_elements);
+        for (const auto& node : _buckets) {
+            if (node.is_empty()) continue;
+            auto idx = mpq_hash_all(node.key).offset % new_size;
+            while (!new_buckets[idx].is_empty()) idx = (idx + 1) % new_size;
+            auto& target = new_buckets[idx];
+            target.key = node.key;
+            target.h_a = node.h_a;
+            target.h_b = node.h_b;
+            target.occupied = true;
+            positions.push_back(idx);
+        }
+
+        // Copy if moving can throw and copying is available. For move-only
+        // types with throwing move assignment, keys and counts stay intact,
+        // but already-moved values may be left in a moved-from state.
+        BucketIndex i = 0;
+        for (auto& node : _buckets) {
+            if (node.is_empty()) continue;
+            auto& target = new_buckets[positions[i++]];
+            if constexpr (std::is_nothrow_move_assignable_v<T> || !std::is_copy_assignable_v<T>) {
+                target.value = std::move(node.value);
+            } else {
+                target.value = std::as_const(node.value);
             }
         }
+
+        _buckets.swap(new_buckets);
+        _size = new_size;
     }
 };
 
 } // namespace MPQ
 
 // ======================= Tests =======================
+// Unlike assert(), these checks run in release builds as well.
+#define MPQ_CHECK(expr) do { if (!(expr)) throw std::runtime_error("Test failed: " #expr); } while (false)
 int main() {
     std::cout << "=== MPQ Hash Table Tests (Refactored) ===\n\n";
     
@@ -396,17 +422,17 @@ int main() {
     {
         std::cout << "[Test 1] Basic operations...\n";
         MPQ::HashTable<int> table;
-        assert(table.size() == 0);
-        assert(table.capacity() >= 8);
+        MPQ_CHECK(table.size() == 0);
+        MPQ_CHECK(table.capacity() >= 8);
 
-        assert(table.put("orc",   10));
-        assert(table.put("elf",   20));
-        assert(table.put("human", 30));
-        assert(table.put("orc",   40));  // overwrite
+        MPQ_CHECK(table.put("orc",   10));
+        MPQ_CHECK(table.put("elf",   20));
+        MPQ_CHECK(table.put("human", 30));
+        MPQ_CHECK(table.put("orc",   40));  // overwrite
 
         auto o = table.get("orc");
-        assert(o && *o == 40);
-        assert(!table.get("dwarf"));
+        MPQ_CHECK(o && *o == 40);
+        MPQ_CHECK(!table.get("dwarf"));
 
         std::cout << "  ✓ Insert, update, and lookup work correctly\n";
     }
@@ -417,11 +443,11 @@ int main() {
         MPQ::HashTable<int> table;
         
         for (int i = 0; i < 100; ++i) {
-            assert(table.put("key" + std::to_string(i), i));
+            MPQ_CHECK(table.put("key" + std::to_string(i), i));
         }
         
-        assert(table.size() == 100);
-        assert(table.load_factor() < MPQ::MAX_LOAD_FACTOR);
+        MPQ_CHECK(table.size() == 100);
+        MPQ_CHECK(table.load_factor() < MPQ::MAX_LOAD_FACTOR);
         
         std::cout << "  ✓ Inserted 100 entries\n";
         std::cout << "  ✓ Final load factor: " << table.load_factor() << "\n";
@@ -438,8 +464,8 @@ int main() {
         
         // All should map to same key
         auto v = table.get("HeLLo");
-        assert(v && *v == 3);
-        assert(table.size() == 1);  // Only one entry
+        MPQ_CHECK(v && *v == 3);
+        MPQ_CHECK(table.size() == 1);  // Only one entry
         
         std::cout << "  ✓ Case-insensitive hashing works\n";
     }
@@ -450,17 +476,17 @@ int main() {
         MPQ::HashTable<int> table;
         
         // Empty string
-        assert(table.put("", 0));
-        assert(table.get("") == 0);
+        MPQ_CHECK(table.put("", 0));
+        MPQ_CHECK(table.get("") == 0);
         
         // Very long string
         std::string long_key(1000, 'x');
-        assert(table.put(long_key, 999));
-        assert(table.get(long_key) == 999);
+        MPQ_CHECK(table.put(long_key, 999));
+        MPQ_CHECK(table.get(long_key) == 999);
         
         // Same character repeated
-        assert(table.put("aaaaaaa", 7));
-        assert(table.get("aaaaaaa") == 7);
+        MPQ_CHECK(table.put("aaaaaaa", 7));
+        MPQ_CHECK(table.get("aaaaaaa") == 7);
         
         std::cout << "  ✓ Empty, long, and repetitive keys work\n";
     }
@@ -563,27 +589,27 @@ int main() {
         // Test const get_ref
         const auto& const_table = table;
         const LargeObject* ptr1 = const_table.get_ref("obj1");
-        assert(ptr1 != nullptr);
-        assert(ptr1->data.size() == 1000);
-        assert(ptr1->description == "First object");
+        MPQ_CHECK(ptr1 != nullptr);
+        MPQ_CHECK(ptr1->data.size() == 1000);
+        MPQ_CHECK(ptr1->description == "First object");
         
         // Test nullptr for non-existent key
         const LargeObject* ptr_none = const_table.get_ref("nonexistent");
-        assert(ptr_none == nullptr);
+        MPQ_CHECK(ptr_none == nullptr);
         
         // Test mutable get_ref
         LargeObject* ptr2 = table.get_ref("obj2");
-        assert(ptr2 != nullptr);
+        MPQ_CHECK(ptr2 != nullptr);
         ptr2->description = "Modified";
         
         // Verify modification persisted
         const LargeObject* ptr2_check = const_table.get_ref("obj2");
-        assert(ptr2_check->description == "Modified");
+        MPQ_CHECK(ptr2_check->description == "Modified");
         
         // Test that get() still works (but copies)
         auto copied = table.get("obj1");
-        assert(copied.has_value());
-        assert(copied->data.size() == 1000);
+        MPQ_CHECK(copied.has_value());
+        MPQ_CHECK(copied->data.size() == 1000);
         
         std::cout << "  ✓ get_ref() avoids copying large objects\n";
         std::cout << "  ✓ Mutable get_ref() allows in-place modification\n";
@@ -606,10 +632,84 @@ int main() {
             ++count;
         });
         
-        assert(count == 10);
-        assert(sum == 450);  // 0+10+20+...+90
+        MPQ_CHECK(count == 10);
+        MPQ_CHECK(sum == 450);  // 0+10+20+...+90
         
         std::cout << "  ✓ Iterated over all " << count << " entries\n";
+    }
+
+    // --- Test 8: Exception safety ---
+    {
+        std::cout << "[Test 8] Exception safety...\n";
+        struct ThrowingValue {
+            int value = 0;
+            bool fail_copy = false;
+            bool fail_move = false;
+
+            ThrowingValue() = default;
+            explicit ThrowingValue(int v) : value(v) {}
+            ThrowingValue(const ThrowingValue& other) { *this = other; }
+            ThrowingValue(ThrowingValue&&) = default;
+            ThrowingValue& operator=(const ThrowingValue& other) {
+                if (other.fail_copy) throw std::runtime_error("copy failed");
+                value = other.value;
+                fail_copy = other.fail_copy;
+                fail_move = other.fail_move;
+                return *this;
+            }
+            ThrowingValue& operator=(ThrowingValue&& other) {
+                if (other.fail_move) throw std::runtime_error("move failed");
+                value = other.value;
+                fail_copy = other.fail_copy;
+                fail_move = other.fail_move;
+                return *this;
+            }
+        };
+
+        auto throws = [](auto operation) {
+            try { operation(); }
+            catch (const std::runtime_error&) { return true; }
+            return false;
+        };
+        bool rejected = false;
+        try { MPQ::HashTable<int> invalid(0); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        MPQ_CHECK(rejected);
+
+        MPQ::HashTable<ThrowingValue> table;
+        ThrowingValue bad(99);
+        bad.fail_move = true;
+        MPQ_CHECK(throws([&] { table.put("bad", bad); }));
+        MPQ_CHECK(table.size() == 0 && !table.get_ref("bad"));
+        for (int i = 0; i < 5; ++i) {
+            MPQ_CHECK(table.put("key" + std::to_string(i), ThrowingValue(i)));
+        }
+        table.get_ref("key2")->fail_copy = true;
+        MPQ_CHECK(throws([&] { (void)table.get("key2"); }));
+        MPQ_CHECK(throws([&] { table.put("new", ThrowingValue(5)); }));
+        MPQ_CHECK(table.capacity() == 8 && table.size() == 5);
+        for (int i = 0; i < 5; ++i) {
+            const auto* p = table.get_ref("key" + std::to_string(i));
+            MPQ_CHECK(p && p->value == i);
+        }
+        table.get_ref("key2")->fail_copy = false;
+        MPQ_CHECK(table.put("new", ThrowingValue(5)));
+        MPQ_CHECK(table.capacity() == 16 && table.size() == 6);
+        MPQ_CHECK(table.get("new")->value == 5);
+
+        // A key view into the table must survive a rehash triggered by put().
+        MPQ::HashTable<int> alias_table;
+        for (int i = 0; i < 5; ++i) {
+            MPQ_CHECK(alias_table.put("key" + std::to_string(i), i));
+        }
+        std::string_view key_view;
+        alias_table.for_each([&](const std::string& key, int value) {
+            if (value == 2) key_view = key;
+        });
+        MPQ_CHECK(!key_view.empty());
+        MPQ_CHECK(alias_table.put(key_view, 42));
+        MPQ_CHECK(alias_table.size() == 5 && alias_table.get("key2") == 42);
+        std::cout << "  ✓ Exception and aliasing regression tests passed\n";
     }
 
     std::cout << "\n=== All tests passed! ===\n";
