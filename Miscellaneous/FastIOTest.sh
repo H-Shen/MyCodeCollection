@@ -35,7 +35,7 @@ for type in int32 int64 double-fixed double-scientific; do
     if [[ $type == double-* ]]; then
         for ns in DoubleIO cin-fast; do measure "$ns" "$type" in; done
     else
-        for ns in IO NormalIO FastIO FasterIO FastestIO; do measure "$ns" "$type" in; done
+        for ns in IO NormalIO FastIO FasterIO; do measure "$ns" "$type" in; done
     fi
 done
 
