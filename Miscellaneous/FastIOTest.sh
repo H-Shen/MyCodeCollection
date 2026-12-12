@@ -1,43 +1,45 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Usage: bash FastIOTest.sh [count=10000000] [runs=3]
+set -euo pipefail
+export LC_ALL=C
+cd -- "$(dirname -- "$0")"
 
-printf "Compiling ..."
-g++ -std=c++17 -Wall -O2 FastIO.cpp -o FastIO
-printf " OK\n"
+count=${1:-10000000}
+runs=${2:-3}
+[[ $count =~ ^[1-9][0-9]*$ && $runs =~ ^[1-9][0-9]*$ ]] || exit 2
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
 
-echo "Test 10000000 integers:"
-echo "Input"
-./FastIO in 0 10000000
-./FastIO in 1 10000000
-./FastIO in 2 10000000
-./FastIO in 3 10000000
-./FastIO in 4 10000000
-./FastIO in 5 10000000
-./FastIO in 6 10000000
-echo "Output"
-./FastIO out 1 10000000
-./FastIO out 2 10000000
-./FastIO out 3 10000000
-./FastIO out 4 10000000
-./FastIO out 5 10000000
-./FastIO out 6 10000000
-# clean
-rm -rf FastIO
+"${CXX:-g++}" -std=c++23 -O2 -DFASTIO_BENCHMARK FastIO.cpp -o "$work/bench"
+TIMEFORMAT='%3R'
 
-#    Compiling ... OK
-#    Test 10000000 integers:
-#    Input
-#    mmap: 0.333833 seconds
-#    fread: 0.493002 seconds
-#    getchar unlocked: 0.433707 seconds
-#    scanf: 1.62939 seconds
-#    cin without sync: 1.7917 seconds
-#    cin: 5.04564 seconds
-#    getchar: 0.619069 seconds
-#    Output
-#    fwrite: 0.735085 seconds
-#    fwrite: 0.749883 seconds
-#    putchar unlocked: 0.826488 seconds
-#    printf: 1.41162 seconds
-#    cout without sync: 1.36623 seconds
-#    cout: 30.6118 seconds
-#    putchar: 0.815868 seconds
+measure() {
+    local ns=$1 type=$2 direction=$3 i
+    : > "$work/times"
+    for ((i=0; i<runs; ++i)); do
+        if [[ $direction == in ]]; then
+            { time cat "$work/input" | "$work/bench" "$ns" "$type" "$count" > "$work/actual"; } 2> "$work/time"
+        else
+            { time "$work/bench" "$ns" "$type" "$count" | cat > "$work/actual"; } 2> "$work/time"
+        fi
+        cmp "$work/expected" "$work/actual"
+        cat "$work/time" >> "$work/times"
+    done
+    sort -n "$work/times" | awk -v ns="$ns" '{a[NR]=$1} END {printf "%-12s %.3f\n",ns,(a[int((NR+1)/2)]+a[int((NR+2)/2)])/2}'
+}
+
+for type in int32 int64 double-fixed double-scientific; do
+    "$work/bench" generate "$type" "$count" > "$work/input" 2> "$work/expected"
+    printf '\n%s (%s values, stdin pipe)\n' "$type" "$count"
+    printf '%-12s %s\n' Namespace Median_s
+    if [[ $type == double-* ]]; then
+        for ns in DoubleIO cin-fast; do measure "$ns" "$type" in; done
+    else
+        for ns in IO FastIO FasterIO; do measure "$ns" "$type" in; done
+    fi
+done
+
+printf '\ndouble output (%s values, fixed 9 decimals, stdout pipe)\n' "$count"
+printf '%-12s %s\n' Namespace Median_s
+"$work/bench" cout-fast double-fixed "$count" > "$work/expected"
+for ns in DoubleIO-out cout-fast; do measure "$ns" double-fixed out; done
