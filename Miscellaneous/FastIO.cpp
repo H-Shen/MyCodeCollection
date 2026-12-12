@@ -1,5 +1,5 @@
 /**
- * Optimized integer and double input/output for Linux.
+ * Optimized integer, double and string input/output for Linux.
  * It has been tested in Linux csx.cs.ucalgary.ca (g++ -std=c++17 -Wall -O2).
  * Make sure to run the test before using it.
  */
@@ -9,12 +9,17 @@
 
 /**
  * Independent integer I/O namespaces: IO/FastIO/FasterIO.
- * DoubleIO handles double input and output.
+ * DoubleIO and StringIO handle double and string input/output.
  * Input integers must be in range.
  */
 
 #include <bits/extc++.h>
 #include <charconv>
+#include <bit>
+#include <climits>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <cerrno>
 
 // Linux memory mapping and POSIX I/O
@@ -674,6 +679,166 @@ namespace DoubleIO {
     }
 }
 
+// ASCII token I/O; input and output buffers are independent of other namespaces.
+namespace StringIO {
+
+    static constexpr size_t MAXSIZE = 1024 * 1024;
+    static char input_buffer[MAXSIZE];
+    static const char *input_ptr = input_buffer;
+    static const char *input_end = input_buffer;
+    static bool initialized = false;
+    static bool mapped = false;
+    static bool eof = false;
+    static char output_buffer[MAXSIZE];
+    static char *output_ptr = output_buffer;
+
+    inline static
+    void init() {
+        if (initialized) return;
+        initialized = true;
+        struct stat sb;
+        if (fstat(STDIN_FILENO, &sb) != 0 || !S_ISREG(sb.st_mode) ||
+            sb.st_size <= 0 || static_cast<uintmax_t>(sb.st_size) >=
+                static_cast<uintmax_t>(PTRDIFF_MAX) ||
+            lseek(STDIN_FILENO, 0, SEEK_CUR) != 0) return;
+        const size_t size = static_cast<size_t>(sb.st_size);
+        void *mapping = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, STDIN_FILENO, 0);
+        if (mapping == MAP_FAILED) return;
+        input_ptr = static_cast<const char *>(mapping);
+        input_end = input_ptr + size;
+        mapped = true;
+    }
+
+    inline static
+    bool fetch() {
+        if (!initialized) init();
+        if (input_ptr != input_end) return true;
+        if (mapped || eof) return false;
+        ssize_t n;
+        do {
+            n = ::read(STDIN_FILENO, input_buffer, MAXSIZE);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0) std::abort();
+        input_ptr = input_buffer;
+        input_end = input_buffer + n;
+        eof = n == 0;
+        return !eof;
+    }
+
+    inline static
+    bool is_space(char ch) {
+        return static_cast<unsigned char>(ch) <= ' ';
+    }
+
+    // Find the first byte <= ASCII space, without reading beyond last.
+    // SIMD and SWAR delimiter scans follow the BlazingIO approach (MIT above).
+    inline static
+    const char *scan(const char *first, const char *last) {
+#if defined(__SSE2__)
+        constexpr int SIMD_BYTES = 16;
+        const __m128i space = _mm_set1_epi8(' ');
+        while (last - first >= SIMD_BYTES) {
+            __m128i x;
+            memcpy(&x, first, SIMD_BYTES);
+            const unsigned mask = _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(x, space), space));
+            if (mask) return first + __builtin_ctz(mask);
+            first += SIMD_BYTES;
+        }
+#endif
+        if constexpr (std::endian::native == std::endian::little) {
+            constexpr uint64_t ONE_BYTES = 0x0101010101010101ULL;
+            constexpr uint64_t HIGH_BITS = ONE_BYTES << 7;
+            while (last - first >= static_cast<ptrdiff_t>(sizeof(uint64_t))) {
+                uint64_t x;
+                memcpy(&x, first, sizeof(x));
+                const uint64_t mask = (x - ONE_BYTES * (' ' + 1)) & ~x & HIGH_BITS;
+                if (mask) return first + __builtin_ctzll(mask) / CHAR_BIT;
+                first += sizeof(x);
+            }
+        }
+        while (first != last && !is_space(*first)) ++first;
+        return first;
+    }
+
+    inline
+    bool can_read(std::string &s) {
+        do {
+            if (!fetch()) return false;
+            while (input_ptr != input_end && is_space(*input_ptr)) ++input_ptr;
+        } while (input_ptr == input_end);
+
+        const char *first = input_ptr;
+        input_ptr = scan(first, input_end);
+        s.assign(first, input_ptr);
+        while (input_ptr == input_end && fetch()) {
+            first = input_ptr;
+            input_ptr = scan(first, input_end);
+            s.append(first, input_ptr);
+        }
+        return true;
+    }
+
+    inline
+    void read(std::string &s) {
+        if (!can_read(s)) std::abort();
+    }
+
+    template<typename... Args>
+    inline
+    void read(std::string &s, Args &... args) {
+        read(s);
+        read(args...);
+    }
+
+    // Like std::getline: consume LF, retain CR and any other bytes.
+    inline
+    bool getline(std::string &s) {
+        if (!fetch()) return false;
+        s.clear();
+        do {
+            const char *newline = static_cast<const char *>(memchr(input_ptr, '\n', input_end - input_ptr));
+            if (newline) {
+                s.append(input_ptr, newline);
+                input_ptr = newline + 1;
+                return true;
+            }
+            s.append(input_ptr, input_end);
+            input_ptr = input_end;
+        } while (fetch());
+        return true;
+    }
+
+    inline
+    void flush() {
+        char *p = output_buffer;
+        while (p != output_ptr) {
+            ssize_t n = ::write(STDOUT_FILENO, p, output_ptr - p);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) std::abort();
+            p += n;
+        }
+        output_ptr = output_buffer;
+    }
+
+    inline
+    void write(std::string_view s) {
+        while (!s.empty()) {
+            if (output_ptr == output_buffer + MAXSIZE) flush();
+            const size_t n = std::min(s.size(), static_cast<size_t>(output_buffer + MAXSIZE - output_ptr));
+            memcpy(output_ptr, s.data(), n);
+            output_ptr += n;
+            s.remove_prefix(n);
+        }
+    }
+
+    inline
+    void writeln(std::string_view s) {
+        write(s);
+        if (output_ptr == output_buffer + MAXSIZE) flush();
+        *output_ptr++ = '\n';
+    }
+}
+
 #ifdef FASTIO_BENCHMARK
 
 template<typename T, typename Reader>
@@ -787,6 +952,51 @@ static int benchmark_double(const std::string &name, size_t count, bool scientif
     return 2;
 }
 
+static uint64_t string_checksum(uint64_t checksum, std::string_view s) {
+    return checksum * 0x9e3779b185ebca87ULL + s.size() +
+        (s.empty() ? 0 : static_cast<unsigned char>(s.front()) + static_cast<unsigned char>(s.back()));
+}
+
+static int benchmark_string(const std::string &name, size_t count, const std::string &type) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    const bool line = type == "string-line";
+    const bool short_token = type == "string-short";
+    if (name == "generate" || name == "StringIO-out" || name == "cout-fast") {
+        std::mt19937 rng(42);
+        std::string pool(1024, 'a');
+        for (char &ch : pool) ch = line && rng() % 5 == 0 ? ' ' : 'a' + rng() % 26;
+        uint64_t checksum = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t len = short_token ? 1 + rng() % 24 : line ? rng() % 513 : 64 + rng() % 385;
+            const size_t offset = rng() % (pool.size() - len + 1);
+            const std::string_view s(pool.data() + offset, len);
+            if (name == "StringIO-out") StringIO::writeln(s);
+            else std::cout << s << '\n';
+            if (name == "generate") checksum = string_checksum(checksum, s);
+        }
+        if (name == "StringIO-out") StringIO::flush();
+        else std::cout.flush();
+        if (name == "generate") std::cerr << checksum << '\n';
+        return 0;
+    }
+
+    if (name == "StringIO" || name == "cin-fast") {
+        const bool custom = name == "StringIO";
+        std::string s;
+        uint64_t checksum = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const bool ok = line ? (custom ? StringIO::getline(s) : bool(std::getline(std::cin, s))) :
+                                   (custom ? StringIO::can_read(s) : bool(std::cin >> s));
+            if (!ok) return 1;
+            checksum = string_checksum(checksum, s);
+        }
+        std::cout << checksum << '\n';
+        return 0;
+    }
+    return 2;
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     const size_t count = std::stoull(argv[3]);
@@ -795,6 +1005,8 @@ int main(int argc, char **argv) {
     if (type == "int64") return run_benchmark<int64_t>(argv[1], count);
     if (type == "double-fixed") return benchmark_double(argv[1], count, false);
     if (type == "double-scientific") return benchmark_double(argv[1], count, true);
+    if (type == "string-short" || type == "string-long" || type == "string-line")
+        return benchmark_string(argv[1], count, type);
     return 2;
 }
 
